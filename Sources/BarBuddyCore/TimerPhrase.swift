@@ -12,9 +12,13 @@ public struct TimerPhrase: Equatable, Sendable {
     /// True when it can only sensibly be a timer, so Auto should choose one.
     public var isCertain: Bool
     public var ranges: [NSRange] = []
+    /// The time of day it counts down to, for an alarm set for one.
+    public var target: Date?
+    public var isAlarm = false
 
     /// Reads text when the kind of timer has already been chosen, so nothing has to say "timer".
-    public static func read(_ text: String, as kind: TimerKind) -> TimerPhrase {
+    public static func read(_ text: String, as kind: TimerKind, now: Date = Date(), calendar: Calendar = .current) -> TimerPhrase {
+        if kind == .timer, let found = alarm(text, now: now, calendar: calendar, isChosen: true) { return found }
         let said = keyword(kind, text)
         switch kind {
         case .stopwatch: return .init(kind: .stopwatch, isCertain: true, ranges: said.map { [$0] } ?? [])
@@ -36,7 +40,8 @@ public struct TimerPhrase: Equatable, Sendable {
     }
 
     /// Works out whether text means a timer, and which kind.
-    public static func read(_ text: String) -> TimerPhrase? {
+    public static func read(_ text: String, now: Date = Date(), calendar: Calendar = .current) -> TimerPhrase? {
+        if let found = alarm(text, now: now, calendar: calendar) { return found }
         // A day, a time of day or an errand means an event or a reminder.
         guard !has(#"\b(?:tomorrow|tmrw|tmw|tonight|today|yesterday|every|daily|weekly|monthly|next|remind|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|at \d+|\d+\s*(?:am|pm)|noon|midnight)\b"#, text),
               !has(#"^\s*(?:(?:i\s+)?(?:need|want|have)\s+to\s+|go\s+)?(?:buy|get|order|fix|return|find|borrow|charge|replace|clean|sell|email|call|ring|text|ask|read|watch|post|pay|book)\b"#, text)
@@ -221,10 +226,10 @@ public struct TimerPhrase: Equatable, Sendable {
         for r in ranges { t.replaceCharacters(in: r, with: String(repeating: " ", count: r.length)) }
         return t as String
     }
-    private static func cut(_ ranges: [NSRange], from text: String) -> String { blank(ranges, in: text) }
+    static func cut(_ ranges: [NSRange], from text: String) -> String { blank(ranges, in: text) }
 
     /// What's left once words such as "set a" and "for" are taken off both ends.
-    private static func tidy(_ text: String) -> String {
+    static func tidy(_ text: String) -> String {
         let filler: Set<String> = ["set", "start", "begin", "run", "open", "create", "make", "add", "new", "a", "an", "the", "me", "my", "please", "for", "of", "to", "up",
                                    "called", "named", "with", "and", "in", "on", "now", "lasting", "long", "give", "can", "you", "from", "&", "-", "–", "—", ",", ":"]
         let ending: Set<String> = ["a", "an", "the", "my", "please", "for", "of", "to", "with", "and", "in", "on", "now", "lasting", "long", "&", "-", "–", "—", ",", ":"]

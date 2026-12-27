@@ -13,7 +13,7 @@ public enum Parser {
         let kind: EntryKind = switch mode {
         case .calendar: .event
         case .reminder: .reminder
-        case .auto, .stopwatch, .timer, .pomodoro, .calculator, .currency, .apps: guessKind(text, scan)
+        case .auto, .stopwatch, .timer, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask: guessKind(text, scan)
         }
 
         // A reminder has no place or length, so those words stay in its title.

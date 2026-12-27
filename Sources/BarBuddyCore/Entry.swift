@@ -3,7 +3,7 @@ import Foundation
 public enum EntryKind: Sendable { case event, reminder }
 
 public enum EntryMode: String, CaseIterable, Sendable {
-    case auto, calendar, reminder, stopwatch, timer, pomodoro, calculator, currency, apps
+    case auto, calendar, reminder, stopwatch, timer, pomodoro, calculator, currency, weather, sport, news, apps, ask
 
     /// Whether this mode makes an event or a reminder.
     public var makesEntry: Bool { self == .auto || self == .calendar || self == .reminder }
