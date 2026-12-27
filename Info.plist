@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>local.barbuddy.BarBuddy</string>
+	<key>CFBundleName</key><string>BarBuddy</string>
+	<key>CFBundleExecutable</key><string>BarBuddy</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>27.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>BarBuddy adds the events you type to Apple Calendar, and can undo them.</string>
+	<key>NSRemindersFullAccessUsageDescription</key><string>BarBuddy adds the reminders you type to Apple Reminders, and can undo them.</string>
+	<key>NSContactsUsageDescription</key><string>BarBuddy suggests addresses from your contacts when you type a place. They are searched on this Mac.</string>
+	<key>NSLocationUsageDescription</key><string>BarBuddy uses your location to list nearby places first when you type one. It is never saved.</string>
+	<key>NSLocationWhenInUseUsageDescription</key><string>BarBuddy uses your location to list nearby places first when you type one. It is never saved.</string>
+	<key>NSFileProviderDomainUsageDescription</key><string>BarBuddy keeps your notes in a BarBuddy folder in iCloud Drive.</string>
+</dict>
+</plist>
