@@ -53,7 +53,7 @@ final class TimerCenter {
     func start(_ phrase: TimerPhrase) {
         guard !showExisting(phrase.kind) else { return }
         let pill = TimerPill(phrase.kind, work: phrase.kind == .pomodoro ? phrase.seconds : nil, rest: phrase.rest,
-                        seconds: phrase.kind == .timer ? phrase.seconds : nil, name: phrase.name ?? "")
+                        seconds: phrase.kind == .timer ? phrase.seconds : nil, name: phrase.name ?? phrase.target.map { "Alarm \($0.formatted(date: .omitted, time: .shortened))" } ?? (phrase.isAlarm ? "Alarm" : ""))
         if phrase.kind != .timer || phrase.seconds != nil { pill.toggle() }
         add(pill)
     }

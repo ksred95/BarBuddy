@@ -8,7 +8,7 @@ struct BarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var font: BarFont { Preferences.shared.font }
-    private var accent: Color { model.money != nil ? Theme.money : model.sum != nil ? Theme.sum : model.timer != nil ? Theme.timer : !model.apps.isEmpty ? Theme.apps : Theme.accent(model.mode, model.created?.draft.entry.kind ?? model.entry?.kind) }
+    private var accent: Color { model.showsAssistant || model.quick != nil ? Theme.ask : model.weather != nil ? Theme.brightWeather : model.sport != nil ? Theme.brightSport : model.news != nil ? Theme.news : model.money != nil ? Theme.money : model.sum != nil ? Theme.sum : model.timer != nil ? Theme.timer : !model.apps.isEmpty ? Theme.apps : Theme.accent(model.mode, model.created?.draft.entry.kind ?? model.entry?.kind) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -121,10 +121,15 @@ struct BarView: View {
     // MARK: The card underneath
 
     private var showsCard: Bool { !model.showsClips && hasCard }
-    private var hasCard: Bool { model.money != nil || model.sum != nil || !model.apps.isEmpty || model.created != nil || model.message != nil || model.entry != nil || model.timer != nil }
+    private var hasCard: Bool { model.showsAssistant || model.quick != nil || model.weather != nil || model.sport != nil || model.news != nil || model.money != nil || model.sum != nil || !model.apps.isEmpty || model.created != nil || model.message != nil || model.entry != nil || model.timer != nil }
 
     private var cardKey: String {
         if model.showsClips { return "clips" }
+        if let quick = model.quick { return "quick\(quick)" }
+        if model.showsAssistant { return "ask\(model.isAsking)\(model.assistant.question ?? "")\(model.assistant.isWorking)\(model.assistant.answer.count / 40)\(model.assistant.headline ?? "")\(model.assistant.material != nil)\(model.canSwitchSource)\(model.sourceNotice ?? "")" }
+        if model.weather != nil { return model.weatherKey }
+        if model.sport != nil { return model.sportKey }
+        if model.news != nil { return "news\(model.stories.map(\.id))\(model.selectedStory)\(NewsStore.shared.isFetching)" }
         if let money = model.money { return "money\(money.to?.code ?? "")\(model.moneyRows.count)" }
         if model.sum != nil { return "sum\(model.hasCopied)" }
         if !model.apps.isEmpty { return "apps\(model.apps.map(\.id))" }
@@ -136,7 +141,12 @@ struct BarView: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let money = model.money { MoneyCard(model: model, money: money) }
+            if let quick = model.quick { QuickCard(model: model, quick: quick) }
+            else if model.showsAssistant { AskCard(model: model, openSettings: openSettings) }
+            else if let phrase = model.weather { WeatherCard(model: model, phrase: phrase) }
+            else if let phrase = model.sport { SportCard(model: model, phrase: phrase) }
+            else if let phrase = model.news { NewsCard(model: model, phrase: phrase) }
+            else if let money = model.money { MoneyCard(model: model, money: money) }
             else if let sum = model.sum { answer(sum) }
             else if !model.apps.isEmpty { AppList(model: model) }
             else if let created = model.created { confirmation(created) }
@@ -210,8 +220,8 @@ struct BarView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 if model.isThinking { TypingDots(color: accent).transition(.blurReplace) }
-                else { Text(timer.name ?? timer.kind.name).font(.bar(19, .semibold)).lineLimit(1).frame(height: 26).id("\(timer.kind)\(timer.name ?? "")").transition(LetterReveal()) }
-                Text(model.isThinking ? " " : isOpen ? "Already open. Press Return to show it" : "Press Return to \(timer.kind == .timer && timer.seconds == nil ? "choose a time" : "start it")")
+                else { Text(timer.name ?? (timer.isAlarm ? "Alarm" : timer.kind.name)).font(.bar(19, .semibold)).lineLimit(1).frame(height: 26).id("\(timer.kind)\(timer.name ?? "")").transition(LetterReveal()) }
+                Text(model.isThinking ? " " : isOpen ? "Already open. Press Return to show it" : "Press Return to \(timer.kind == .timer && timer.seconds == nil ? "choose a time" : timer.target != nil ? "set it. Your Mac needs to be awake to ring" : "start it")")
                     .font(.bar(12.5)).foregroundStyle(Theme.quiet)
             }
             .animation(.smooth(duration: 0.28), value: model.isThinking)
@@ -279,7 +289,10 @@ private extension TimerPhrase {
     @MainActor var lengthText: String? {
         switch kind {
         case .stopwatch: nil
-        case .timer: seconds.map(TimeText.words)
+        case .timer:
+            if let target {
+                (Calendar.current.isDateInToday(target) ? "" : "Tomorrow, ") + target.formatted(date: .omitted, time: .shortened)
+            } else { seconds.map(TimeText.words) }
         case .pomodoro: "\(TimeText.whole(seconds ?? Preferences.shared.workSeconds)) work, \(TimeText.whole(rest ?? Preferences.shared.restSeconds)) rest"
         }
     }
@@ -519,13 +532,17 @@ struct ModeGlyph: View {
         case .stopwatch, .timer, .pomodoro: TimerGlyph(kind: mode.timer!, size: 15).foregroundStyle(Theme.timer)
         case .calculator: Image(systemName: "plus.forwardslash.minus").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.sum)
         case .currency: Image(systemName: "arrow.left.arrow.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.money)
+        case .ask: Image(systemName: "siri").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.ask)
+        case .weather: Image(systemName: "cloud.sun.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.weather)
+        case .sport: Image(systemName: "soccerball").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.sport)
+        case .news: Image(systemName: "newspaper.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.news)
         case .apps: Image(systemName: "square.grid.2x2.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.apps)
         }
     }
 }
 
 extension EntryMode {
-    var name: String {
+    @MainActor var name: String {
         switch self {
         case .auto: "Auto"
         case .calendar: "Calendar"
@@ -533,7 +550,11 @@ extension EntryMode {
         case .stopwatch, .timer, .pomodoro: timer!.name
         case .calculator: "Calculator"
         case .currency: "Currency"
+        case .weather: "Weather"
+        case .sport: Preferences.shared.footballName
+        case .news: "News"
         case .apps: "Apps"
+        case .ask: "AI"
         }
     }
 }
@@ -564,8 +585,12 @@ private struct ModeBadge: View {
         ModeGlyph(mode: shown)
     }
     private var shown: EntryMode {
+        if model.weather != nil { return .weather }
+        if model.sport != nil { return .sport }
+        if model.news != nil { return .news }
         if model.money != nil { return .currency }
         if model.sum != nil { return .calculator }
+        if model.isAsking || model.quick != nil { return .ask }
         if !model.apps.isEmpty { return .apps }
         if let timer = model.timer { return EntryMode(rawValue: timer.kind.rawValue) ?? .timer }
         guard model.mode == .auto, let kind = model.entry?.kind else { return model.mode }

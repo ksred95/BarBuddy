@@ -13,7 +13,9 @@ final class TimerPill: Identifiable {
     private(set) var hasStarted = false
     private(set) var isRunning = false
     private(set) var isDone = false
-    private(set) var isFlashing = false
+    private(set) var isFlashing = false { didSet { if isFlashing, !oldValue { flashBegan = Date() } } }
+    /// So the glow starts bright instead of part way through a fade.
+    @ObservationIgnored private(set) var flashBegan = Date()
     private(set) var time = ""
     var name = ""
     var isHovering = false
@@ -209,7 +211,7 @@ final class TimerPill: Identifiable {
             }
             set(\.time, TimeText.countdown(left)); set(\.isRunning, countdown.clock.isRunning)
         }
-        set(\.isFlashing, flashUntil > now || (kind == .pomodoro && isRunning && left <= 5))
+        set(\.isFlashing, flashUntil > now || (isRunning && left <= 5))
         if !isRunning, flashUntil <= now, ticker != nil { ticker?.invalidate(); ticker = nil; TimerCenter.shared.runningChanged() }
     }
 

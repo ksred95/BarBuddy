@@ -41,6 +41,29 @@ final class BarModel {
     /// Set when the text is an amount of money.
     private(set) var money: MoneyPhrase?
     private(set) var selectedMoney = 0
+    /// Set when the text asks about the weather, with the places it may mean and the one picked out.
+    private(set) var weather: WeatherPhrase?
+    private(set) var weatherMatches: [WeatherPlace] = []
+    private(set) var weatherSearch = WeatherSearch.found
+    private(set) var selectedWeather = 0
+    @ObservationIgnored private var seeking: Task<Void, Never>?
+    @ObservationIgnored private var soughtPlace: String?
+    /// Words that looked like a place beside "rain" or "wind", but aren't.
+    @ObservationIgnored private var notPlaces: Set<String> = []
+    /// Opens the weather window. The bar's window sets this.
+    @ObservationIgnored var openWeather: (WeatherPlace?, WeatherPhrase) -> Void = { _, _ in }
+    /// Set when the text asks about football, with the tab being shown.
+    private(set) var sport: SportPhrase?
+    private(set) var sportTab = SportPhrase.Focus.overview
+    private(set) var isSeekingSport = false
+    @ObservationIgnored private var following: Task<Void, Never>?
+    /// Scores are only kept up to date while the bar is open. The bar's window sets this.
+    @ObservationIgnored var isShowing = false
+    var isFollowing: Bool { following != nil }
+    /// Set when the text asks for the news, with the headline picked out.
+    private(set) var news: NewsPhrase?
+    private(set) var selectedStory = 0
+    @ObservationIgnored private var newsTask: Task<Void, Never>?
     /// The amount that was just copied.
     private(set) var copiedMoney: String?
     /// Turns on for a moment after the answer is copied.
@@ -128,6 +151,16 @@ final class BarModel {
     @ObservationIgnored private var noticeRest: Task<Void, Never>?
     var close: () -> Void = {}
     let places = PlaceFinder()
+    let assistant = Assistant()
+    /// Set when Return will ask the AI.
+    private(set) var isAsking = false
+    @ObservationIgnored private var gathering: Task<Void, Never>?
+
+    /// Something the Mac can answer by itself, such as the time in Thailand.
+    private(set) var quick: QuickAnswer?
+    @ObservationIgnored private var clocks: [String: [ClockSpot]] = [:]
+    @ObservationIgnored private var seekingClock: Task<Void, Never>?
+    @ObservationIgnored private var soughtClock: QuickPhrase?
 
     var entry: Entry? { draft?.entry }
 
@@ -153,20 +186,24 @@ final class BarModel {
 
     /// What to colour in the bar.
     var highlights: [Highlight] {
-        if money != nil || sum != nil || !apps.isEmpty { return [] }
+        if weather != nil || sport != nil || news != nil || money != nil || sum != nil || quick != nil || !apps.isEmpty || isAsking { return [] }
         if let timer { return timer.ranges.map { Highlight(range: $0, meaning: .when) } }
         return pending == nil ? entry?.highlights ?? [] : []
     }
 
     var modeName: String {
+        if mode == .auto, weather != nil { return "Auto (Weather)" }
+        if mode == .auto, sport != nil { return "Auto (\(EntryMode.sport.name))" }
+        if mode == .auto, news != nil { return "Auto (News)" }
         if mode == .auto, money != nil { return "Auto (Currency)" }
         if mode == .auto, sum != nil { return "Auto (Calculator)" }
         if mode == .auto, !apps.isEmpty { return "Auto (App)" }
+        if mode == .auto, isAsking || quick != nil { return "Auto (AI)" }
         if let timer { return mode == .auto ? "Auto (\(timer.kind.name))" : timer.kind.name }
         return switch mode {
         case .calendar: "Calendar"
         case .reminder: "Reminder"
-        case .stopwatch, .timer, .pomodoro, .calculator, .currency, .apps: mode.name
+        case .stopwatch, .timer, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask: mode.name
         case .auto: entry.map { $0.kind == .event ? "Auto (Calendar)" : "Auto (Reminder)" } ?? "Auto"
         }
     }
@@ -182,7 +219,11 @@ final class BarModel {
             case .pomodoro: "Work and rest, like “50/10”"
             case .calculator: "Type a sum, like “20% of 85”"
             case .currency: "Type an amount, like “£5 to $”"
+            case .weather: "Where? Try “Bedford” or “rain in Oslo”"
+            case .sport: "Which team? Try “Arsenal” or “Premier League table”"
+            case .news: "What about? Try “tech” or “Ukraine”"
             case .apps: "Find an app"
+            case .ask: assistant.isDone || assistant.isWorking ? "Ask a follow-up" : assistant.material?.picture != nil ? "What about this picture?" : "Ask, or “make this shorter”"
             }
         }
         if entry?.missing.contains(.date) == true { return "When? Try “tomorrow morning”" }
@@ -192,6 +233,7 @@ final class BarModel {
     // MARK: Opening and closing
 
     func opened() {
+        isShowing = true
         clear()
         gearSpins += 1
         places.refreshStatus()
@@ -205,6 +247,8 @@ final class BarModel {
         still.disablesAnimations = true
         withTransaction(still) {
             if !Preferences.shared.remembersText { reset() }
+            if !Preferences.shared.eventsEnabled, let text = pending { pending = nil; input = text }
+            forgetText(); assistant.reset(); forgetSport(); forgetNews()
             created = nil; message = nil; accessProblem = false; mode = .auto; openPanel = nil; isChoosingMode = false
             stackIsOpen = false; hoveredButton = nil; showsClips = false; clipFilter = .all; clipSearch = ""; copiedClip = nil; stillClips = nil; missingClip = nil; hoveredClip = nil; hoveredNever = nil; clipNotice = nil; hasCopied = false; copiedMoney = nil; isThinking = false; gearRest?.cancel(); showsGearLabel = false; hoverBlur(false)
             refresh()
@@ -214,7 +258,7 @@ final class BarModel {
     func reset() {
         pending = nil; input = ""; message = nil; accessProblem = false
         forgetButtons()
-        draft = nil; timer = nil; sum = nil; money = nil; apps = []; isChoosingMode = false
+        draft = nil; timer = nil; sum = nil; money = nil; quick = nil; apps = []; forgetWeather(); forgetSport(); forgetNews(); isAsking = false; isChoosingMode = false
     }
 
     private func forgetButtons() {
@@ -230,6 +274,8 @@ final class BarModel {
         else if openPanel != nil, !fieldHasKeyboard() { closePanel() }
         else if !input.isEmpty { input = "" }
         else if let text = pending { pending = nil; input = text }
+        else if assistant.isWorking { stopAsking() }
+        else if assistant.question != nil || assistant.material?.picture != nil { assistant.reset(); refresh() }
         else { close() }
     }
     var fieldHasKeyboard: () -> Bool = { true }
@@ -238,7 +284,7 @@ final class BarModel {
 
     private func inputChanged() {
         if !input.isEmpty { created = nil }
-        message = nil; accessProblem = false; selectedSuggestion = nil; isChoosingMode = false; selectedApp = 0; selectedMoney = 0; copiedMoney = nil; hasCopied = false
+        message = nil; accessProblem = false; selectedSuggestion = nil; isChoosingMode = false; selectedApp = 0; selectedMoney = 0; selectedWeather = 0; selectedStory = 0; copiedMoney = nil; hasCopied = false
         if input.isEmpty, pending == nil { forgetButtons() }
         refresh()
         think()
@@ -256,18 +302,49 @@ final class BarModel {
 
     private func refresh() {
         read()
-        if draft == nil, timer == nil, sum == nil, money == nil, apps.isEmpty { boxNumber += 1 }
+        if draft == nil, timer == nil, sum == nil, money == nil, quick == nil, weather == nil, sport == nil, news == nil, apps.isEmpty, !showsAssistant { boxNumber += 1 }
     }
 
     private func read() {
         let text = pending ?? input, prefs = Preferences.shared, isAuto = mode == .auto && pending == nil
-        sum = nil; apps = []; money = nil
+        sum = nil; apps = []; money = nil; quick = nil
+        isAsking = false
+        // In AI mode a plain question about the weather, or the time somewhere, still gets the proper answer.
+        let isPlainAsk = mode == .ask && assistant.material == nil
+        var phrase = mode == .weather || (isAuto || isPlainAsk) && prefs.weatherEnabled ? WeatherPhrase.read(text, always: mode == .weather) : nil
+        if isPlainAsk, phrase?.isSure != true || phrase?.place.isEmpty != false { phrase = nil }
+        if let phrase, phrase.isSure || !notPlaces.contains(phrase.place) {
+            weather = phrase; draft = nil; timer = nil; openPanel = nil; places.search(nil)
+            seekWeather(phrase); gather(); return
+        }
+        forgetWeather()
+        let football = mode == .sport || (isAuto || isPlainAsk) && prefs.sportEnabled ? readSport(text) : nil
+        if let football {
+            forgetNews(); draft = nil; timer = nil; openPanel = nil; places.search(nil)
+            if sport != football { sport = football; sportTab = sportTabs.contains(football.focus) ? football.focus : .overview; follow(football) }
+            gather(); return
+        }
+        forgetSport()
+        if let wanted = mode == .news || (isAuto || isPlainAsk) && prefs.newsEnabled ? NewsPhrase.read(text, always: mode == .news) : nil {
+            draft = nil; timer = nil; openPanel = nil; places.search(nil)
+            if news != wanted { news = wanted; fetchNews(wanted) }
+            gather(); return
+        }
+        forgetNews()
+        defer { gather() }
+        if isAuto || isPlainAsk, prefs.askEnabled, let wanted = QuickPhrase.read(text) {
+            quick = answer(wanted)
+            if quick != nil { draft = nil; timer = nil; openPanel = nil; places.search(nil); return }
+            seekClock(wanted)
+        } else { seekingClock?.cancel(); seekingClock = nil; soughtClock = nil }
         // These modes read only their own kind of thing.
         if !mode.makesEntry, mode.timer == nil {
             draft = nil; timer = nil; openPanel = nil; places.search(nil)
             switch mode {
             case .calculator: sum = Sum.read(text)
             case .currency: money = MoneyPhrase.readAlways(text, home: prefs.home)
+            case .weather, .sport, .news: break
+            case .ask: isAsking = text.contains { !$0.isWhitespace }
             default: apps = AppFinder.shared.matches(text); selectedApp = min(selectedApp, max(0, apps.count - 1))
             }
             return
@@ -284,11 +361,17 @@ final class BarModel {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { draft = nil; places.search(nil); return }
         let s = settings, answer = pending == nil ? nil : input
         var e = Parser.parse(text, answer: answer, mode: mode, settings: s)
+        // With events off, a day has nothing else to mean.
+        let hasDay = e.start != nil && prefs.eventsEnabled
+        if isAuto, prefs.askEnabled, Ask.isMeant(text, hasDay: hasDay) || isEditOfHighlight(text, hasDay: hasDay), Assistant.status() == .ready {
+            isAsking = true; draft = nil; openPanel = nil; places.search(nil); return
+        }
         // A reminder always has a day, so words that match an app and say no day mean the app.
-        if isAuto, prefs.appsEnabled, e.start == nil {
+        if isAuto, prefs.appsEnabled, !hasDay {
             let found = AppFinder.shared.matches(text)
             if !found.isEmpty { apps = found; selectedApp = min(selectedApp, found.count - 1); draft = nil; openPanel = nil; places.search(nil); return }
         }
+        guard prefs.eventsEnabled else { draft = nil; openPanel = nil; places.search(nil); return }
         let picked = place.current(e.typed[.place])
         if e.kind == .reminder, e.arrival != nil, (picked ?? nil)?.location != nil {
             e = Parser.parse(text, answer: answer, mode: mode, placePicked: true, settings: s)
@@ -321,6 +404,7 @@ final class BarModel {
     func choose(_ new: EntryMode) {
         // Only events and reminders ask questions, so the words go back in the bar.
         if !new.makesEntry, let text = pending { pending = nil; input = text }
+        if new != .ask { assistant.reset() }
         mode = new
         openPanel = nil; isChoosingMode = false; created = nil; message = nil
         refresh()
@@ -469,6 +553,15 @@ final class BarModel {
             highlightedMode = order[(i + step + order.count) % order.count]
             return true
         }
+        if weather != nil {
+            guard !weatherPlaces.isEmpty else { return true }
+            selectedWeather = min(max(0, selectedWeather + step), weatherPlaces.count - 1)
+            if let place = weatherPlace { Task { await WeatherStore.shared.refresh([place]) } }
+            return true
+        }
+        if sport != nil { stepSport(step); return true }
+        if isAsking, canSwitchSource, let now = textSource, let i = textSources.firstIndex(of: now) { pickSource(textSources[min(max(0, i + step), textSources.count - 1)]); return true }
+        if news != nil { selectedStory = min(max(0, selectedStory + step), max(0, stories.count - 1)); return true }
         if money != nil { selectedMoney = min(max(0, selectedMoney + step), max(0, moneyRows.count - 1)); return true }
         if !apps.isEmpty { selectedApp = min(max(0, selectedApp + step), apps.count - 1); return true }
         let count = suggestions.count
@@ -514,8 +607,23 @@ final class BarModel {
         if isChoosingMode { choose(highlightedMode ?? mode); return }
         if let i = selectedSuggestion, suggestions.indices.contains(i) { pick(suggestions[i]); return }
         refresh()
+        if let weather {
+            // Still finding out which place it is, or whether it is one.
+            if weatherSearch == .looking { let typed = input; Task { await seeking?.value; if input == typed, weatherSearch != .looking { submit() } }; return }
+            guard weatherPlace != nil || weather.place.isEmpty else { shakes += 1; return }
+            showWeather(); return
+        }
+        if sport != nil { stepSport(1, wraps: true); return }
+        if news != nil { openStory(); return }
         if money != nil { finishMoney(); return }
+        if let quick { finish(quick); return }
+        // Still finding out where that is.
+        if let seekingClock { let typed = input; Task { await seekingClock.value; if input == typed { submit() } }; return }
         if let sum { finish(sum); return }
+        if isAsking { ask(); return }
+        // Still finding out whether there's a highlight, so it isn't made a reminder by mistake.
+        if let looking { let typed = input; Task { await looking.value; if input == typed { submit() } }; return }
+        if input.isEmpty, assistant.isDone { useAnswer(); return }
         if apps.indices.contains(selectedApp) { launch(apps[selectedApp]); return }
         if let timer { startTimer(timer); return }
         guard let entry else {
@@ -523,7 +631,11 @@ final class BarModel {
             switch mode {
             case .calculator: message = "That isn't a sum I can read. Try “20% of 85”."; shakes += 1
             case .currency: message = "I couldn't read that amount. Try “£5 to dollars”."; shakes += 1
+            case .weather: message = "Type a place, like “Bedford” or “rain in Oslo”."; shakes += 1
+            case .sport: message = "Type a team, like “Arsenal”, or “Premier League table”."; shakes += 1
+            case .news: message = "Type what you'd like news about."; shakes += 1
             case .apps: message = "No app matches that."; shakes += 1
+            case .auto where !Preferences.shared.eventsEnabled: message = "I'm not sure what to do with that. Events and reminders are turned off in Settings."; shakes += 1
             default: break
             }
             return
@@ -565,6 +677,38 @@ final class BarModel {
         }
     }
 
+    private func finish(_ quick: QuickAnswer) {
+        guard !hasCopied else { reset(); close(); return }
+        copyAnswer()
+        Task {
+            try? await Task.sleep(for: .milliseconds(480))
+            if self.quick == quick, hasCopied { reset(); close() }
+        }
+    }
+
+    private func answer(_ wanted: QuickPhrase) -> QuickAnswer? {
+        let found = wanted.places.compactMap { WorldClock.spots($0) ?? clocks[WeatherPlace.fold($0)] }
+        return found.count == wanted.places.count && !found.contains([]) ? wanted.answer(found) : nil
+    }
+    /// Finds smaller places, which the Mac's own list doesn't have, the way the weather does.
+    private func seekClock(_ wanted: QuickPhrase) {
+        guard soughtClock != wanted else { return }
+        seekingClock?.cancel(); soughtClock = wanted
+        let missing = wanted.places.filter { WorldClock.spots($0) == nil && clocks[WeatherPlace.fold($0)] == nil }
+        guard !missing.isEmpty else { return }
+        seekingClock = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            for typed in missing {
+                guard let found = try? await WeatherStore.shared.find(typed, isSure: wanted.isSure), !Task.isCancelled else { break }
+                // Remembered even when there's no such place, so it isn't looked for again.
+                clocks[WeatherPlace.fold(typed)] = found.first.flatMap { p in p.timeZone.flatMap(TimeZone.init(identifier:)).map { [ClockSpot(name: [p.name, p.country].compactMap { $0 }.joined(separator: ", "), zone: $0)] } } ?? []
+            }
+            guard !Task.isCancelled, soughtClock == wanted else { return }
+            seekingClock = nil; refresh()
+        }
+    }
+
     func openInCalculator() {
         guard let link = sum?.link, sum?.value != nil else { return }
         reset(); close()
@@ -577,6 +721,343 @@ final class BarModel {
     func toggleDimming() {
         Preferences.shared.dimsScreen.toggle()
         dimmingChanged(); focusRequests += 1
+    }
+
+    // MARK: AI
+
+    var showsAssistant: Bool { quick == nil && weather == nil && sport == nil && news == nil && (isAsking || assistant.question != nil || (mode == .ask && assistant.material?.picture != nil)) }
+    /// Whether Return would look this up, rather than ask the AI alone.
+    var willLookUp: Bool { isAsking && assistant.material == nil && assistant.factAsk(input) != nil }
+    var canReplace: Bool { assistant.isDone && !assistant.isCounted && assistant.material?.canReplace == true }
+
+    /// Finds the text a request is about, only once it says it's about some.
+    private func gather() {
+        guard isAsking else { dropText(); return }
+        assistant.warm()
+        guard !assistant.isDone, !assistant.isWorking, assistant.material?.picture == nil else { return }
+        guard wantsText else { dropText(); return }
+        guard gathering == nil else { return }
+        gathering = Task {
+            defer { gathering = nil; isReadingText = false }
+            guard await look() else { return }
+            var empty: Set<Assistant.TextSource> = []
+            // What's typed or picked can change while a window is being read, so it's checked again after.
+            while !Task.isCancelled, isAsking, wantsText, !assistant.isDone, !assistant.isWorking {
+                guard let next = sourceOrder.first(where: { !empty.contains($0) }) else { if assistant.material?.text != nil { assistant.use(nil) }; break }
+                if assistant.material?.source == next { break }
+                guard let found = await text(from: next) else {
+                    empty.insert(next)
+                    if chosenSource == next { chosenSource = nil; sourceNotice = Self.cannotRead(next); shakes += 1 }
+                    continue
+                }
+                guard !Task.isCancelled, isAsking, wantsText, !assistant.isDone, !assistant.isWorking else { return }
+                if sourceOrder.first(where: { !empty.contains($0) }) == next { assistant.use(found); break }
+            }
+            guard !Task.isCancelled else { return }
+            listSources()
+        }
+    }
+
+    // MARK: Which text
+
+    /// The places there's text to use, for the row of buttons.
+    private(set) var textSources: [Assistant.TextSource] = []
+    /// The one in use, or just picked.
+    var textSource: Assistant.TextSource? { chosenSource ?? assistant.material?.source }
+    private(set) var isReadingText = false
+    private(set) var sourceNotice: String?
+    private var chosenSource: Assistant.TextSource?
+    /// The window's words, once read. The inner nil means it had none.
+    @ObservationIgnored private var window: Selection.Window??
+    @ObservationIgnored private var switching: Task<Void, Never>?
+    var canSwitchSource: Bool { textSources.count > 1 && textSource != nil && (assistant.question == nil ? wantsText : assistant.isFirst && !isAsking && assistant.material?.text != nil) }
+
+    /// Where to look, best first. Something highlighted is what's meant; otherwise, reading is about what's on screen, and rewriting about what was copied.
+    private var sourceOrder: [Assistant.TextSource] {
+        let isBlocked = Selection.shared.isBlocked
+        if let chosenSource { return [chosenSource] + Assistant.TextSource.allCases.filter { $0 != chosenSource } }
+        guard Ask.needsText(input) else { return [.highlighted] }
+        if Ask.namesClipboard(input) { return [.copied] }
+        if isBlocked { return [.highlighted] }
+        return [.highlighted] + (Ask.namesWindow(input) || Ask.onlyReads(input) ? [.window, .copied] : [.copied, .window])
+    }
+    private func text(from source: Assistant.TextSource) async -> Assistant.Material? {
+        switch source {
+        case .highlighted: return highlight.map { .init(origin: .highlighted($0.app), text: $0.text, canReplace: $0.canReplace) }
+        case .copied: return Clipboard.shared.currentText.map { .init(origin: .copied, text: $0) }
+        case .window:
+            if window == nil {
+                isReadingText = true
+                let found = await Selection.shared.readWindow()
+                isReadingText = false
+                guard !Task.isCancelled else { return nil }
+                window = .some(found)
+            }
+            return window.flatMap { $0 }.map { .init(origin: .window($0.app, isCut: $0.isCut || $0.isPart), text: $0.text, body: $0.body, isPart: $0.isPart) }
+        }
+    }
+    private func listSources() {
+        textSources = Assistant.TextSource.allCases.filter {
+            switch $0 {
+            case .highlighted: highlight != nil
+            case .window: if let window { window != nil } else { Selection.shared.hasWindow }
+            case .copied: Clipboard.shared.currentText != nil
+            }
+        }
+    }
+    private static func cannotRead(_ source: Assistant.TextSource) -> String { source == .window ? "That window isn't sharing its words" : "There's no text there now" }
+
+    /// One of the buttons. After an answer, the same thing is asked again of the other text.
+    func pickSource(_ source: Assistant.TextSource) {
+        focusRequests += 1
+        guard source != textSource else { return }
+        sourceNotice = nil
+        let was = assistant.material?.source
+        chosenSource = source
+        guard assistant.question != nil else { gather(); return }
+        switching?.cancel()
+        switching = Task {
+            let question = assistant.question, found = await text(from: source)
+            guard !Task.isCancelled, assistant.question == question else { return }
+            if let found { assistant.askAgain(about: found) } else { chosenSource = was; sourceNotice = Self.cannotRead(source); shakes += 1; listSources() }
+        }
+    }
+    /// The highlight can't change while the bar has the keyboard, so it's looked for once. False if the bar has moved on.
+    private func look() async -> Bool {
+        if !hasLooked { let found = await Selection.shared.read(); if Task.isCancelled { return false }; highlight = found; hasLooked = true }
+        return !Task.isCancelled
+    }
+    /// In Auto, words like "add a full stop after each one" mean AI only if there's text highlighted, which takes a moment to find out.
+    private func isEditOfHighlight(_ text: String, hasDay: Bool) -> Bool {
+        guard Preferences.shared.readsSelection, Ask.isEdit(text, hasDay: hasDay) else { return false }
+        if hasLooked { return highlight != nil }
+        if looking == nil { looking = Task { defer { looking = nil }; if await look(), highlight != nil { refresh() } } }
+        return false
+    }
+    @ObservationIgnored private var looking: Task<Void, Never>?
+    @ObservationIgnored private var highlight: Selection.Found?
+    @ObservationIgnored private var hasLooked = false
+    @ObservationIgnored private var ignoresText = false
+    private var wantsText: Bool { !ignoresText && (Ask.needsText(input) || ((mode == .ask || highlight != nil) && Ask.mayUseText(input))) }
+    /// Whether highlighted text would be used here, but macOS isn't allowing it.
+    var cannotSeeText: Bool { isAsking && wantsText && Selection.shared.isBlocked }
+    /// The x beside "Using 84 words highlighted".
+    func ignoreText() { ignoresText = true; assistant.use(nil); focusRequests += 1 }
+    private func forgetText() { gathering?.cancel(); gathering = nil; looking?.cancel(); looking = nil; highlight = nil; hasLooked = false; ignoresText = false; switching?.cancel(); switching = nil; window = nil; chosenSource = nil; sourceNotice = nil; isReadingText = false; textSources = [] }
+    private func dropText() {
+        guard !assistant.isDone, !assistant.isWorking else { return }
+        if assistant.material?.text != nil { assistant.use(nil) }
+        if input.isEmpty, assistant.question == nil { switching?.cancel(); window = nil; chosenSource = nil; sourceNotice = nil; textSources = [] }
+    }
+
+    private func ask() {
+        guard !assistant.isWorking else { return }
+        guard Assistant.status() == .ready else { shakes += 1; return }
+        let request = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            await gathering?.value
+            // Something else may have been typed while the text was being fetched.
+            guard isAsking, input.trimmingCharacters(in: .whitespacesAndNewlines) == request else { return }
+            guard assistant.isDone || assistant.material != nil || ignoresText || !Ask.needsText(request) else {
+                assistant.fail(request, Selection.shared.isBlocked ? "macOS isn't letting BarBuddy read highlighted text. In Settings, open AI and follow the steps under the amber light."
+                               : Preferences.shared.readsSelection ? "I can't see any text to use. Some apps don't share what's in their windows. Highlight some, or copy it, then ask again."
+                               : "I can't see any text to use. Copy some, then ask again. BarBuddy can also use text you highlight, if you turn that on in Settings.")
+                mode = .ask; input = ""; return
+            }
+            assistant.ask(request)
+            // Whatever is typed next follows on from this.
+            mode = .ask; input = ""
+        }
+    }
+
+    func stopAsking() { assistant.stop(); focusRequests += 1; refresh() }
+
+    /// Return on its own replaces the highlighted text, or copies the answer and gets out of the way.
+    private func useAnswer() {
+        if canReplace { replaceHighlighted(); return }
+        if assistant.source?.link != nil { openSource(); return }
+        guard !assistant.hasCopied else { reset(); close(); return }
+        copyAnswer()
+        let copied = assistant.answer
+        Task {
+            try? await Task.sleep(for: .milliseconds(480))
+            if assistant.answer == copied, assistant.hasCopied, input.isEmpty { reset(); close() }
+        }
+    }
+
+    /// The checks swap this, so they open nothing.
+    @ObservationIgnored var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Return on a looked-up answer opens the page it came from.
+    func openSource() {
+        guard let link = assistant.source?.link else { return }
+        reset(); close()
+        openLink(link)
+    }
+
+    func replaceHighlighted() {
+        guard canReplace, !isBusy, let original = assistant.material?.text else { return }
+        let new = Ask.fit(assistant.answer, over: original)
+        isBusy = true
+        Task {
+            guard await Selection.shared.isStill(original) else {
+                isBusy = false
+                Clipboard.shared.put(assistant.answer)
+                assistant.cannotReplace(); shakes += 1
+                return
+            }
+            let spot = Selection.shared.current
+            isBusy = false
+            reset(); close()
+            // If it can't go in after all, it's ready to paste instead.
+            if await !Selection.shared.replace(original, with: new, spot) { Clipboard.shared.put(new) }
+        }
+    }
+
+    /// Command-V with a picture, to ask about it. False if there isn't one, so words are pasted as usual.
+    func pastePicture() -> Bool {
+        guard Preferences.shared.askEnabled, mode == .auto || mode == .ask, !showsClips, pending == nil, Assistant.status() == .ready, Assistant.seesPictures,
+              let picture = Assistant.picture(on: Clipboard.shared.board) else { return false }
+        assistant.reset(); mode = .ask
+        assistant.use(.init(origin: .picture, picture: picture))
+        refresh(); focusRequests += 1
+        return true
+    }
+
+    // MARK: Weather
+
+    /// The favourites, or the places that match what's typed.
+    var weatherPlaces: [WeatherPlace] { weather?.place.isEmpty == true ? WeatherStore.shared.favourites : weatherMatches }
+    var weatherPlace: WeatherPlace? { let all = weatherPlaces; return all.indices.contains(selectedWeather) ? all[selectedWeather] : all.first }
+    /// Changes whenever the box should ease into a new shape.
+    var weatherKey: String { "weather\(weather?.place.isEmpty == true)\(weather?.focus.rawValue ?? "")\(weatherSearch)\(weatherPlaces.map(\.id))\(weatherPlace.map { WeatherStore.shared.forecast($0) != nil } ?? false)" }
+
+    private func seekWeather(_ phrase: WeatherPhrase) {
+        let store = WeatherStore.shared
+        guard !phrase.place.isEmpty else {
+            seeking?.cancel(); soughtPlace = nil; weatherMatches = []; weatherSearch = .found
+            let favourites = store.favourites
+            if !favourites.isEmpty { Task { await store.refresh(favourites) } }
+            return
+        }
+        // Sureness changes what counts as a match.
+        let key = "\(phrase.isSure)\(phrase.place)"
+        guard soughtPlace != key else { return }
+        seeking?.cancel(); soughtPlace = key; weatherMatches = []; weatherSearch = .looking
+        seeking = Task {
+            // Waits for a pause, so half-typed names aren't sent.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            do {
+                let found = try await store.find(phrase.place, isSure: phrase.isSure)
+                guard !Task.isCancelled, soughtPlace == key else { return }
+                weatherMatches = found; weatherSearch = found.isEmpty ? .nothing : .found
+                if let first = found.first { Task { await store.refresh([first]) } }
+                else if !phrase.isSure { notPlaces.insert(phrase.place); refresh() }
+            } catch {
+                guard !Task.isCancelled, soughtPlace == key else { return }
+                weatherSearch = .offline
+                // Try again next time, but until then these words mean something else.
+                if !phrase.isSure { notPlaces.insert(phrase.place); refresh(); notPlaces.remove(phrase.place) }
+            }
+        }
+    }
+    private func forgetWeather() {
+        guard weather != nil else { return }
+        seeking?.cancel(); seeking = nil; soughtPlace = nil; weather = nil; weatherMatches = []; weatherSearch = .found
+    }
+
+    /// Gives the text field the keyboard back after a click.
+    func keepTyping() { focusRequests += 1 }
+    func hoverWeather(_ i: Int) { selectedWeather = i }
+    func showWeather(_ place: WeatherPlace? = nil) {
+        guard let weather else { return }
+        let place = place ?? weatherPlace
+        reset(); close()
+        openWeather(place, weather)
+    }
+
+    // MARK: Football
+
+    private func readSport(_ text: String) -> SportPhrase? {
+        let store = SportStore.shared
+        store.read()
+        return SportPhrase.read(text, always: mode == .sport, known: store.teams)
+    }
+    var sportTabs: [SportPhrase.Focus] {
+        switch sport?.subject {
+        case .team: [.overview, .fixtures, .results, .table]
+        case .league(let l): l.hasTable ? [.overview, .fixtures, .results, .table] : [.overview, .fixtures, .results]
+        default: [.overview]
+        }
+    }
+    /// Changes whenever the box should ease into a new shape.
+    var sportKey: String {
+        let store = SportStore.shared, goals = store.matches.reduce(0) { $0 + ($1.isFinished ? 0 : $1.goals.count) }
+        return "sport\(sport.map { "\($0.subject)" } ?? "")\(sportTab)\(isSeekingSport)\(store.seasons.count)\(store.hasFailed)\(goals)"
+    }
+    func showSport(_ tab: SportPhrase.Focus) { sportTab = tab; keepTyping() }
+    private func stepSport(_ step: Int, wraps: Bool = false) {
+        let all = sportTabs, i = (all.firstIndex(of: sportTab) ?? 0) + step
+        sportTab = wraps ? all[(i + all.count) % all.count] : all[min(max(0, i), all.count - 1)]
+    }
+
+    /// Fetches what's needed, then keeps it up to date for as long as it's showing.
+    private func follow(_ phrase: SportPhrase) {
+        following?.cancel()
+        let store = SportStore.shared
+        guard isShowing, !phrase.leagues(nil).isEmpty else { isSeekingSport = false; return }
+        isSeekingSport = true
+        following = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            var first = true
+            while !Task.isCancelled {
+                if case .team(let name) = phrase.subject {
+                    // The likeliest leagues first, so a well-known team shows straight away.
+                    if store.home(name) == nil { await store.refresh([.premier]) }
+                    if store.home(name) == nil { await store.refresh([.bundesliga, .champions]) }
+                    guard !Task.isCancelled else { return }
+                    if store.team(name) != nil, first { isSeekingSport = false }
+                    await store.refresh(phrase.leagues(store.home(name)))
+                } else { await store.refresh(phrase.leagues(nil)) }
+                guard !Task.isCancelled else { return }
+                isSeekingSport = false; first = false
+                // A little uneven, as they ask, so many Macs never call at the same moment.
+                try? await Task.sleep(for: .seconds(Double.random(in: 46...58)))
+            }
+        }
+    }
+    private func forgetSport() {
+        guard sport != nil else { return }
+        following?.cancel(); following = nil; sport = nil; sportTab = .overview; isSeekingSport = false
+    }
+
+    // MARK: News
+
+    var stories: [Story] { news.map { NewsStore.shared.stories($0) } ?? [] }
+    func hoverStory(_ i: Int) { selectedStory = i }
+    private func fetchNews(_ phrase: NewsPhrase) {
+        newsTask?.cancel()
+        guard isShowing else { return }
+        newsTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await NewsStore.shared.refresh(phrase)
+        }
+    }
+    private func forgetNews() {
+        guard news != nil else { return }
+        newsTask?.cancel(); newsTask = nil; news = nil
+    }
+    /// Opens the article, or a web search when there's nothing about it. Only then does what was asked leave the Mac.
+    func openStory(_ story: Story? = nil) {
+        guard let news else { return }
+        let all = stories
+        if let story = story ?? (all.indices.contains(selectedStory) ? all[selectedStory] : nil) { reset(); close(); openLink(story.link); return }
+        guard NewsStore.shared.isReady(news), !news.topic.isEmpty else { shakes += 1; return }
+        var search = URLComponents(string: "https://www.google.com/search")!
+        search.queryItems = [URLQueryItem(name: "tbm", value: "nws"), URLQueryItem(name: "q", value: news.topic)]
+        reset(); close(); openLink(search.url!)
     }
 
     // MARK: Money
@@ -632,8 +1113,19 @@ final class BarModel {
     }
 
     func copyAnswer() {
+        if let quick { Clipboard.shared.put(quick.copy()); hasCopied = true; focusRequests += 1; return }
         if money != nil {
             if moneyRows.indices.contains(selectedMoney) { copyMoney(moneyRows[selectedMoney]) }
+            return
+        }
+        if assistant.isDone {
+            Clipboard.shared.put(assistant.toCopy)
+            assistant.hasCopied = true; focusRequests += 1
+            let copied = assistant.answer
+            Task {
+                try? await Task.sleep(for: .seconds(1.6))
+                if assistant.answer == copied { assistant.hasCopied = false }
+            }
             return
         }
         guard let answer = sum?.plainAnswer else { return }

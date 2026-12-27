@@ -9,10 +9,13 @@ import SwiftUI
 /// presses and saves pictures of it. It never creates events or reminders.
 @MainActor
 enum SelfCheck {
-    static var isRunning: Bool { folder != nil || notesFolder != nil || timersFolder != nil || featuresFolder != nil }
+    static var isRunning: Bool { folder != nil || notesFolder != nil || timersFolder != nil || featuresFolder != nil || aiFolder != nil || weatherFolder != nil || sportFolder != nil }
     static var folder: String? { argument("--self-check") }
     static var notesFolder: String? { argument("--self-check-notes") }
 
+    static var weatherFolder: String? { argument("--self-check-weather") }
+    static var sportFolder: String? { argument("--self-check-sport") }
+    static var aiFolder: String? { argument("--self-check-ai") }
     static var featuresFolder: String? { argument("--self-check-features") }
     static var timersFolder: String? { argument("--self-check-timers") }
 
@@ -54,7 +57,7 @@ enum SelfCheck {
             let left = Int((field.convert(field.bounds, to: nil).minX + 5) * scale)
             func light(_ x: Int, _ y: Int) -> Double { Double(rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0) }
             let back = light(left + Int(400 * scale), Int((center - 21) * scale)) // above the words
-            let rows = (Int((center - 22) * scale)..<Int((center + 22) * scale)).filter { y in (left..<left + Int(45 * scale)).contains { abs(light($0, y) - back) > 0.25 } }
+            let rows = (Int((center - 22) * scale)..<Int((center + 22) * scale)).filter { y in (left..<left + Int(45 * scale)).contains { abs(light($0, y) - back) > 0.15 } }
             guard let top = rows.first, let bottom = rows.last else { return .infinity }
             return Double(top + bottom + 1) / 2 / scale - center
         }
@@ -75,9 +78,9 @@ enum SelfCheck {
         snap(panel, "2-preview")
         tab(); check("Tab switches to Calendar", model.mode == .calendar)
         tab(); check("Tab switches to Reminder", model.mode == .reminder)
-        for m in [EntryMode.stopwatch, .timer, .pomodoro, .calculator, .currency, .apps] { tab(); check("Tab reaches \(m.name)", model.mode == m) }
+        for m in [EntryMode.stopwatch, .timer, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask] { tab(); check("Tab reaches \(m.name)", model.mode == m) }
         tab(); check("Tab returns to Auto", model.mode == .auto)
-        backTab(); check("Shift-Tab goes back", model.mode == .apps); tab()
+        backTab(); check("Shift-Tab goes back", model.mode == .ask); tab()
         esc(); await settle()
         check("first Escape clears", model.input.isEmpty && panel.isVisible)
         esc(); check("second Escape closes", !panel.isVisible)
@@ -131,7 +134,7 @@ enum SelfCheck {
         esc()
 
         // Text must sit in the middle of the bar in every font, after switching live
-        let chosen = Preferences.shared.font
+        let chosen = Preferences.shared.font; model.choose(.auto)
         for font in BarFont.allCases {
             Preferences.shared.font = font; await settle()
             let empty = middle(panel); type("What") // the placeholder's first letters, as some are taller than others

@@ -42,10 +42,15 @@ struct PillView: View {
     }
 
     private var flash: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !pill.isFlashing || reduceMotion)) { t in
-            // A slow glow, a little over once a second.
-            let wave = reduceMotion ? 1 : (1 - cos(t.date.timeIntervalSinceReferenceDate * 2 * .pi * 1.2)) / 2
-            shape.strokeBorder(Theme.timer, lineWidth: 2.5 * k).opacity(pill.isFlashing ? 0.15 + 0.85 * wave : 0)
+        // Made afresh for every flash, so it never depends on a paused animation waking up.
+        ZStack {
+            if pill.isFlashing {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { t in
+                    // A slow glow, a little over once a second.
+                    let wave = reduceMotion ? 1 : (1 + cos(t.date.timeIntervalSince(pill.flashBegan) * 2 * .pi * 1.2)) / 2
+                    shape.strokeBorder(Theme.timer, lineWidth: 2.5 * k).opacity(0.15 + 0.85 * wave)
+                }
+            }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
     }

@@ -28,7 +28,8 @@ extension SelfCheck {
 
         // The switch in Settings
         let prefs = Preferences.shared
-        check("notes are off by default", UserDefaults.standard.object(forKey: "notesEnabled") == nil && !prefs.notesEnabled)
+        check("notes are on by default", prefs.notesEnabled)
+        prefs.notesEnabled = false
         let model = SettingsModel(hotKeys: [:], openNotes: {})
         check("no notes shortcut while off", model.shortcut(.notes) == nil)
         let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
@@ -169,6 +170,16 @@ extension SelfCheck {
         check("untitled note is named after its first line", paths() == ["New Note.rtf", "Trip to Wales.rtf"])
         type("Milk, eggs"); editor.onRename("Shopping")
         check("title renames the file", notes.openURL?.lastPathComponent == "Shopping.rtf" && disk(notes.openURL)?.string == "Milk, eggs")
+        // Deleting a title
+        let namedNote = notes.openURL!
+        notes.window?.makeFirstResponder(editor.titleField); editor.titleField.stringValue = ""; notes.window?.makeFirstResponder(text)
+        check("an emptied title becomes New Note", editor.titleField.stringValue == "New Note" && paths() == ["New Note.rtf", "Trip to Wales.rtf"])
+        print("      ", editor.titleField.stringValue, paths()); snap("n-cleared-title")
+        let cleared = notes.openURL!; notes.openNote(root.appendingPathComponent("Trip to Wales.rtf")); notes.openNote(cleared)
+        check("and isn't named after its first line", notes.openURL == cleared && editor.text.string == "Milk, eggs" && !FileManager.default.fileExists(atPath: namedNote.path))
+        editor.onRename("Shopping"); check("it can be named again", notes.openURL?.lastPathComponent == "Shopping.rtf" && editor.titleField.stringValue == "Shopping")
+        side.beginRename(notes.openURL!); (notes.window?.firstResponder as? NSTextView)?.string = ""; side.finishRename(); await settle(300)
+        check("the list does the same", editor.titleField.stringValue.hasPrefix("New Note") && !FileManager.default.fileExists(atPath: namedNote.path)); editor.onRename("Shopping")
         notes.newFolder(in: root); notes.rename(root.appendingPathComponent("New Folder"), to: "Work")
         let work = root.appendingPathComponent("Work", isDirectory: true)
         notes.newFolder(in: work); notes.rename(work.appendingPathComponent("New Folder"), to: "Clients")
@@ -391,6 +402,16 @@ extension SelfCheck {
         })
         let promised = (hints("looks") + hints("lists") + items().compactMap(\.toolTip)).compactMap { $0.components(separatedBy: "  ").dropFirst().first }
         check("and every one works", promised.count == 8 && promised.allSatisfy(real.contains))
+        // Command-N, wherever the cursor is in the window
+        let newItem = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first { $0.keyEquivalent == "n" && $0.keyEquivalentModifierMask == .command }
+        let commandN = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45)!
+        var reaches = newItem?.action == #selector(NotesController.newNote(_:)) && newItem?.target == nil && window.delegate === notes
+        for view in [text, editor.titleField, side.search] as [NSView] {
+            window.makeFirstResponder(view); var r = window.firstResponder
+            while let at = r, at !== window { if at.responds(to: #selector(NotesController.newNote(_:))) { reaches = false }; r = at.nextResponder }
+            if window.performKeyEquivalent(with: commandN) { reaches = false }
+        }
+        check("Command-N reaches the notes from anywhere in them", reaches); window.makeFirstResponder(text)
         text.setSelectedRange(NSRange(location: 0, length: 2))
         notes.noteStrikethrough(nil); check("strikethrough by shortcut", text.hasLine(.strikethroughStyle)); notes.noteStrikethrough(nil)
         notes.noteBullets(nil); check("bullets by shortcut", text.currentList == .disc)

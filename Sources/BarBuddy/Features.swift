@@ -43,11 +43,11 @@ struct LightRow: View {
 
 /// The pages of the settings window. Most are a feature with its own switch.
 enum SettingsPage: String, CaseIterable, Hashable {
-    case overview, general, bar, events, sums, money, timers, clips, apps, notes
+    case overview, general, bar, events, sums, money, weather, sport, news, timers, clips, apps, ask, notes
 
-    static let features: [SettingsPage] = [.events, .sums, .money, .timers, .clips, .apps, .notes]
+    static let features: [SettingsPage] = [.events, .sums, .money, .weather, .sport, .news, .timers, .clips, .apps, .ask, .notes]
 
-    var name: String {
+    @MainActor var name: String {
         switch self {
         case .overview: "Overview"
         case .general: "General"
@@ -55,9 +55,13 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .events: "Events & Reminders"
         case .sums: "Calculator"
         case .money: "Currency"
+        case .weather: "Weather"
+        case .sport: Preferences.shared.footballName
+        case .news: "News"
         case .timers: "Timers"
         case .clips: "Clipboard History"
         case .apps: "App Search"
+        case .ask: "AI"
         case .notes: "Notes"
         }
     }
@@ -66,11 +70,15 @@ enum SettingsPage: String, CaseIterable, Hashable {
         switch self {
         case .events: "Type an event or reminder in plain English."
         case .sums: "Type a sum and see the answer straight away."
-        case .money: "Type an amount, like £5 or 20 euros to dollars."
-        case .timers: "A stopwatch, timers and a Pomodoro that float on top."
-        case .clips: "Find and copy again anything you've copied."
-        case .apps: "Find and open apps from the bar, like Spotlight."
-        case .notes: "A notepad with folders, kept in iCloud Drive."
+        case .money: "Convert money as you type."
+        case .weather: "Forecasts for anywhere, just by typing a place."
+        case .sport: "Scores, fixtures and tables, just by typing a team."
+        case .news: "The latest headlines, on anything you ask about."
+        case .timers: "A stopwatch, timer and Pomodoro that float on your screen."
+        case .clips: "Find anything you've copied and use it again."
+        case .apps: "Open any app by typing its name."
+        case .ask: "Ask questions, and rewrite text privately on this Mac."
+        case .notes: "A simple notepad that syncs through iCloud."
         default: ""
         }
     }
@@ -83,9 +91,13 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .events: "calendar"
         case .sums: "plus.forwardslash.minus"
         case .money: "arrow.left.arrow.right"
+        case .weather: "cloud.sun.fill"
+        case .sport: "soccerball"
+        case .news: "newspaper.fill"
         case .timers: "timer"
         case .clips: "list.clipboard.fill"
         case .apps: "app.fill"
+        case .ask: "siri"
         case .notes: "note.text"
         }
     }
@@ -98,9 +110,13 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .events: .red
         case .sums: .blue
         case .money: .mint
+        case .weather: Color(red: 1, green: 0.78, blue: 0)
+        case .sport: Color(red: 0.45, green: 0.72, blue: 0.05)
+        case .news: .pink
         case .timers: .orange
         case .clips: Color(white: 0.4)
         case .apps: .teal
+        case .ask: Color(red: 0.34, green: 0.09, blue: 0.62)
         case .notes: Color(red: 0.93, green: 0.68, blue: 0.1)
         }
     }
@@ -108,18 +124,25 @@ enum SettingsPage: String, CaseIterable, Hashable {
     /// The feature's switch, for those that have one.
     @MainActor var toggle: Binding<Bool>? {
         let prefs = Preferences.shared
-        func bind(_ key: ReferenceWritableKeyPath<Preferences, Bool>) -> Binding<Bool> { Binding { prefs[keyPath: key] } set: { prefs[keyPath: key] = $0 } }
+        func bind(_ key: ReferenceWritableKeyPath<Preferences, Bool>) -> Binding<Bool> { Binding { prefs[keyPath: key] } set: { if $0 || !isLastOn { prefs[keyPath: key] = $0 } } }
         return switch self {
+        case .events: bind(\.eventsEnabled)
         case .sums: bind(\.sumsEnabled)
         case .money: bind(\.moneyEnabled)
+        case .weather: bind(\.weatherEnabled)
+        case .sport: bind(\.sportEnabled)
+        case .news: bind(\.newsEnabled)
         case .timers: bind(\.timersEnabled)
         case .clips: bind(\.clipsEnabled)
         case .apps: bind(\.appsEnabled)
+        case .ask: bind(\.askEnabled)
         case .notes: bind(\.notesEnabled)
         default: nil
         }
     }
     @MainActor var isOn: Bool { toggle?.wrappedValue ?? true }
+    /// With every feature off there'd be nothing left to use, so the last one stays on.
+    @MainActor var isLastOn: Bool { isOn && Self.features.filter(\.isOn) == [self] }
 }
 
 /// A coloured square with a symbol, as in System Settings.
@@ -146,7 +169,7 @@ extension SettingsModel {
         case .events:
             let bad = [access(.event), access(.reminder)].filter { $0.colour != .green }
             return bad.first { $0.colour == .red } ?? bad.first ?? Light(colour: .green, title: "Connected to Calendar and Reminders")
-        case .sums, .timers, .apps: return Light(colour: .green, title: "Ready", detail: "No permission is needed.")
+        case .sums, .timers, .apps: return Light(colour: .green, title: "Ready")
         case .money:
             let store = RateStore.shared
             if store.isFetching, store.rates == nil { return Light(colour: .grey, title: "Getting today's rates…") }
@@ -159,11 +182,31 @@ extension SettingsModel {
                              detail: "The main currencies are up to date. The others couldn't be fetched" + (more.day.map { ", so their rates are from \($0)." } ?? " yet."), fix: retry)
             }
             return Light(colour: .green, title: "Up to date", detail: store.note + ". New ones come out each working day.")
+        case .weather:
+            if WeatherStore.shared.hasFailed { return Light(colour: .amber, title: "The last forecast couldn't be fetched", detail: "Usually because there's no internet. It'll try again next time you ask.") }
+            return Light(colour: .green, title: "Ready", detail: "Needs the internet. Only the place is sent, never who you are.")
+        case .sport:
+            if SportStore.shared.hasFailed { return Light(colour: .amber, title: "Some scores couldn't be fetched", detail: "Usually because there's no internet. It'll try again next time you ask.") }
+            return Light(colour: .green, title: "Ready", detail: "Needs the internet. Only the competition is asked for, never what you typed.")
+        case .news:
+            if NewsStore.shared.hasFailed { return Light(colour: .amber, title: "The headlines couldn't be fetched", detail: "Usually because there's no internet. It'll try again next time you ask.") }
+            return Light(colour: .green, title: "Ready", detail: "Needs the internet. What you ask about stays on this Mac.")
+        case .ask:
+            if let problem = aiStatus.problem {
+                let fix = ("Open System Settings…", { _ = NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!) })
+                return switch aiStatus {
+                case .turnedOff: Light(colour: .amber, title: "Apple Intelligence is off", detail: problem, fix: fix)
+                case .gettingReady: Light(colour: .amber, title: "Getting ready", detail: problem)
+                default: Light(colour: .grey, title: "Not available on this Mac", detail: problem)
+                }
+            }
+            if let light = selectionLight, light.colour == .amber { return light }
+            return Light(colour: .green, title: "Ready", detail: Preferences.shared.looksUpFacts ? "Text you work on stays on this Mac. Questions about facts are looked up on Wikipedia." : "Works offline. Nothing you ask leaves this Mac, except the names of small places when you ask the time there.")
         case .clips:
             let clipboard = Clipboard.shared
             if let problem = clipboard.problem { return Light(colour: .red, title: "The history isn't being saved", detail: problem) }
             switch clipboard.access {
-            case .alwaysAllow: return Light(colour: .green, title: "Saving what you copy", detail: "macOS allows BarBuddy to see the clipboard.")
+            case .alwaysAllow: return Light(colour: .green, title: "Saving what you copy", detail: "The history stays on this Mac.")
             case .alwaysDeny:
                 return Light(colour: .red, title: "macOS is blocking the clipboard", detail: "In System Settings, under Privacy & Security, allow BarBuddy to paste from other apps. Until then, nothing you copy is saved.",
                              fix: ("Open System Settings…", { openPrivacy("Privacy_Pasteboard") }))
@@ -189,6 +232,14 @@ extension SettingsModel {
         }
     }
 
+    /// Whether highlighted text can be used. Nil while that's turned off.
+    var selectionLight: Light? {
+        guard Preferences.shared.readsSelection else { return nil }
+        if selectionIsAllowed { return Light(colour: .green, title: "Text in other apps can be used", detail: "It's read only when you ask AI about it, and it stays on this Mac.") }
+        return Light(colour: .amber, title: "Accessibility access is needed", detail: "In System Settings, under Privacy & Security, open Accessibility and turn on BarBuddy. If it's already on, BarBuddy has been updated since: remove it with the minus button, then add it again.",
+                     fix: ("Open System Settings…", { Selection.askForAccess(); openPrivacy("Privacy_Accessibility") }))
+    }
+
     /// Who Command-Space belongs to. Nil when Spotlight has it and nobody minds.
     var spotlightLight: Light? {
         let prefs = Preferences.shared, isOurs = prefs.barShortcut?.isSameKeys(.commandSpace) == true
@@ -200,7 +251,7 @@ extension SettingsModel {
             return Light(colour: .amber, title: "Spotlight is still using ⌘ Space", detail: "In System Settings, open Keyboard, then Keyboard Shortcuts, then Spotlight, and turn off “Show Spotlight search”.",
                          fix: ("Open System Settings…", { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts")!) }))
         }
-        return Light(colour: .green, title: isOurs ? "⌘ Space opens the bar" : "Spotlight's shortcut is off", detail: "It comes back when you quit or uninstall BarBuddy, or turn this off.")
+        return Light(colour: .green, title: isOurs ? "⌘ Space opens the bar" : "Spotlight's shortcut is off", detail: "Spotlight gets it back if you quit BarBuddy or turn this off.")
     }
 
     func access(_ kind: EntryKind) -> Light {

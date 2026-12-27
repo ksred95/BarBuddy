@@ -11,6 +11,8 @@ final class BarPanel: NSPanel, NSWindowDelegate {
     static let headroom: CGFloat = 190
     static let barWidth: CGFloat = 700, buttonSize: CGFloat = 56, gap: CGFloat = 10
     /// Room to the right for the round buttons once they spread out.
+    /// How far down from the top of the bar can be seen, which is less on a small screen.
+    static var room: CGFloat = 612
     static let size = NSSize(width: barWidth + (buttonSize + gap) * 4 + margin * 2, height: 612 + margin * 2 + headroom)
     /// From the bottom: the menu bar and Dock, the dimming, any timers, then the bar.
     static let dimLevel = NSWindow.Level.statusBar
@@ -54,9 +56,10 @@ final class BarPanel: NSPanel, NSWindowDelegate {
             model.neverRememberSelectedClip(); return true
         }
         if event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "c",
-           model.sum?.value != nil || model.money != nil, (firstResponder as? NSTextView)?.selectedRange.length ?? 0 == 0 {
+           model.sum?.value != nil || model.quick != nil || model.money != nil || model.assistant.isDone, (firstResponder as? NSTextView)?.selectedRange.length ?? 0 == 0 {
             model.copyAnswer(); return true
         }
+        if event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "v", model.pastePicture() { return true }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -70,11 +73,14 @@ final class BarPanel: NSPanel, NSWindowDelegate {
     func toggle() { isVisible ? dismiss() : present() }
 
     func present() {
+        // Before the bar takes the keyboard.
+        Selection.shared.mark()
         model.opened()
         let mouse = NSEvent.mouseLocation
         let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame
         if let area {
             setFrameOrigin(NSPoint(x: area.midX - Self.barWidth / 2 - Self.margin, y: area.maxY - area.height * 0.2 - Self.size.height + Self.margin + Self.headroom - 24))
+            Self.room = min(612, area.height * 0.8 + 16)
         }
         alphaValue = 0
         if let area { TimerCenter.shared.barOpened(in: area) }
@@ -95,7 +101,10 @@ final class BarPanel: NSPanel, NSWindowDelegate {
         orderOut(nil)
         ScreenDimmer.shared.hide()
         TimerCenter.shared.barClosed()
+        model.isShowing = false
         model.clear()
+        NewsStore.shared.tidy()
+        Selection.shared.forget()
         Clipboard.shared.rest()
         contentView?.layoutSubtreeIfNeeded()
     }

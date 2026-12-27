@@ -139,6 +139,38 @@ extension SelfCheck {
         for p in center.panels { p.pill.close() }
         check("all closed", center.panels.isEmpty)
 
+        // The orange that's really drawn on the border, not just whether it should be
+        func orange(_ p: PillPanel) -> Double {
+            guard let image = capture(p) else { return -1 }
+            let rep = NSBitmapImageRep(cgImage: image), scale = CGFloat(image.width) / p.frame.width
+            return (6...10).compactMap { y in rep.colorAt(x: image.width / 2, y: Int(CGFloat(y) * scale))?.usingColorSpace(.sRGB).map { Double($0.redComponent - $0.blueComponent) * Double($0.alphaComponent) } }.max() ?? -1
+        }
+        func brightest(_ p: PillPanel) async -> Double { var most = -1.0; for _ in 0..<12 { most = max(most, orange(p)); await settle(80) }; return most }
+        center.start(TimerPhrase.read("pomo 20s 20s")!); await settle(1050); let round = center.panels.last!
+        var lit: [Double] = [], dark: [Double] = []
+        for _ in 0..<6 { dark.append(orange(round)); clock += 17; await settle(200); lit.append(await brightest(round)); clock += 4; await settle(250) }
+        print("       six rounds, lit:", lit.map { String(format: "%.2f", $0) }, "dark:", dark.map { String(format: "%.2f", $0) })
+        check("every round of a Pomodoro glows, work and rest", lit.allSatisfy { $0 > 0.5 } && dark.allSatisfy { $0 < 0.2 }); round.pill.close()
+        // In real time, from different ways of starting
+        let started = ProcessInfo.processInfo.systemUptime, base = clock
+        TimerCenter.now = { base + ProcessInfo.processInfo.systemUptime - started }
+        center.start(TimerPhrase.read("timer 8 seconds")!); let typed = center.panels.last!
+        center.open(.timer); let clicked = center.panels.last!; clicked.pill.hours = 0; clicked.pill.minutes = 0; clicked.pill.seconds = 8; clicked.pill.toggle()
+        center.start(TimerPhrase.read("pomo 8s 8s")!); let pomo = center.panels.last!
+        for (name, p) in [("typed timer", typed), ("clicked timer", clicked), ("Pomodoro", pomo)] { print("       \(name) starts at", p.pill.time) }
+        var seen: [String: Double] = [:], early = 0.0
+        while ProcessInfo.processInfo.systemUptime - started < 7.8 {
+            for (name, p) in [("typed timer", typed), ("clicked timer", clicked), ("Pomodoro", pomo)] {
+                let shown = p.pill.time, level = orange(p)
+                if ["0:05", "0:04", "0:03", "0:02", "0:01"].contains(shown) { seen[name + " " + shown] = max(seen[name + " " + shown] ?? 0, level) } else if ["0:08", "0:07"].contains(shown), p.pill.hasStarted { early = max(early, level) }
+            }
+            await settle(40)
+        }
+        print("       in real time:", seen.sorted { $0.key < $1.key }.map { "\($0.key) \(String(format: "%.2f", $0.value))" }.joined(separator: ", "))
+        check("every kind glows in each of its last 5 seconds", seen.count == 15 && seen.values.allSatisfy { $0 > 0.5 }); check("and not before", early < 0.2)
+        await settle(400); clicked.pill.toggle(); await settle(3500); clicked.pill.toggle(); clicked.pill.toggle(); check("pausing and resuming keeps it", await brightest(clicked) > 0.5)
+        for p in center.panels { p.pill.close() }; TimerCenter.now = { clock }
+
         // Typing into the bar
         func press(_ code: UInt16, _ text: String) {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
@@ -176,6 +208,12 @@ extension SelfCheck {
         check("Return starts it and closes the bar", !bar.isVisible && center.panels.count == 1 && center.panels[0].pill.isRunning && center.panels[0].pill.label == "Pasta" && center.panels[0].pill.time == "8:00")
         bar.toggle(); await settle(200)
         type("meeting for 30 minutes"); check("a maybe stays with Auto's first guess", model.timer == nil && model.entry != nil)
+        model.clear(); await settle(200); type("set an alarm for 10 mins"); await settle(700); check("an alarm for 10 minutes is a timer", model.timer?.seconds == 600 && model.entry == nil); snap(bar, "b8-alarm-length")
+        do {
+            let soon = Date().addingTimeInterval(2 * 3600), c = Calendar.current.dateComponents([.hour, .minute], from: soon)
+            model.clear(); await settle(200); type(String(format: "set an alarm for %02d:%02d", c.hour!, c.minute!)); await settle(700)
+            check("an alarm for a time counts down to it", model.timer?.target.map { abs($0.timeIntervalSince(soon)) < 61 } == true && abs((model.timer?.seconds ?? 0) - 7200) < 62); snap(bar, "b9-alarm-time")
+        }
         model.clear(); await settle(200); type("pomo 5s 3s"); print("       typed:", model.input, "| read as", model.timer.map { "\($0.kind) \($0.seconds ?? 0) \($0.rest ?? 0)" } ?? "nothing", "|", model.modeName); check("pomo 5s 3s is a Pomodoro", model.timer?.kind == .pomodoro && model.timer?.seconds == 5 && model.timer?.rest == 3 && model.modeName == "Auto (Pomodoro)")
         model.clear(); await settle(200); type("tea for 5 minutes"); model.choose(.timer); check("but choosing Timer reads it as one", model.timer?.seconds == 300 && model.timer?.name == "Tea" && model.draft == nil)
         model.choose(.auto); esc()
@@ -282,7 +320,7 @@ extension SelfCheck {
             mouse(.leftMouseDown, a); for i in 1...12 { mouse(.leftMouseDragged, a + (b - a) * CGFloat(i) / 12); await settle(15); if i == 8, from == 5 { snap(probe, "s3-dragging") } }
             mouse(.leftMouseUp, b); await settle(400)
         }
-        await dragRow(5, to: 1); check("dragging rearranges the Tab order", prefs.tabOrder == [.auto, .pomodoro, .calendar, .reminder, .stopwatch, .timer, .calculator, .currency, .apps])
+        await dragRow(5, to: 1); check("dragging rearranges the Tab order", prefs.tabOrder == [.auto, .pomodoro, .calendar, .reminder, .stopwatch, .timer, .calculator, .currency, .weather, .sport, .news, .apps, .ask])
         await dragRow(1, to: 0); check("nothing can go above Auto", prefs.tabOrder.first == .auto && prefs.tabOrder[1] == .pomodoro)
         await dragRow(0, to: 3); check("Auto can't be moved", prefs.tabOrder.first == .auto)
         bar.toggle(); tab(); check("Tab follows the new order", model.mode == .pomodoro); bar.dismiss(); probe.orderOut(nil)

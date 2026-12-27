@@ -12,12 +12,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     /// Where the settings window was last left.
     private var settingsSpot: NSPoint?
+    private lazy var weather = WeatherWindow()
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
         #if DEBUG
         if let folder = SelfCheck.notesFolder { Task { await SelfCheck.runNotes(into: folder) }; return }
+        if let folder = SelfCheck.aiFolder { Task { await SelfCheck.runAI(panel, into: folder) }; return }
+        if let folder = SelfCheck.weatherFolder { Task { await SelfCheck.runWeather(panel, into: folder) }; return }
+        if let folder = SelfCheck.sportFolder { Task { await SelfCheck.runSport(panel, into: folder) }; return }
         if let folder = SelfCheck.featuresFolder { Task { await SelfCheck.runFeatures(panel, into: folder) }; return }
         if let folder = SelfCheck.timersFolder {
             showSettings()
@@ -33,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Placement.isTemporary(Bundle.main.bundleURL) { return Placement.askToMove() }
 
         AppFinder.shared.openSettings = { [weak self] in self?.showSettings() }
+        panel.model.openWeather = { [weak self] place, phrase in self?.weather.show(place, phrase) }
+        settings.openWeather = { [weak self] in self?.weather.show() }
         settings.tryBar = { [weak self] in self?.panel.present() }
         settings.comeBack = { [weak self] in self?.showSettings() }
         settings.claimShortcuts()
@@ -100,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showBar() { panel.present() }
     @objc private func showClips() { if !panel.isVisible { panel.present() }; panel.model.showClips() }
+    @objc private func showWeather() { weather.show() }
     @objc private func showNotes() { notes?.show() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -147,8 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             item.button?.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: "BarBuddy")
             let menu = NSMenu()
-            menu.addItem(withTitle: "New Event or Reminder", action: #selector(showBar), keyEquivalent: "").target = self
+            let bar = menu.addItem(withTitle: "New Event or Reminder", action: #selector(showBar), keyEquivalent: ""); bar.target = self; bar.tag = 1
             menu.addItem(withTitle: "Clipboard History", action: #selector(showClips), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Weather", action: #selector(showWeather), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Notes", action: #selector(showNotes), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: "").target = self
             menu.autoenablesItems = false
@@ -164,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.item(withTag: 1)?.title = Preferences.shared.eventsEnabled ? "New Event or Reminder" : "Open the Bar"
+        menu.item(withTitle: "Weather")?.isHidden = !Preferences.shared.weatherEnabled
         menu.item(withTitle: "Notes")?.isHidden = !Preferences.shared.notesEnabled
         menu.item(withTitle: "Clipboard History")?.isHidden = !Preferences.shared.clipsEnabled
     }

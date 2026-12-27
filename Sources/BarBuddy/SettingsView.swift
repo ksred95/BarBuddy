@@ -13,6 +13,8 @@ final class SettingsModel {
     var isShown = true
     /// Whether Spotlight still answers to Command-Space.
     private(set) var spotlightIsOn = true
+    private(set) var selectionIsAllowed = Selection.shared.isAllowed()
+    private(set) var aiStatus = Assistant.status()
     let sync = SyncMonitor()
     var moveProblem: String?
     /// While the clipboard history is asking whether to clear it.
@@ -21,6 +23,7 @@ final class SettingsModel {
     /// While General is asking whether to uninstall.
     var isUninstalling = false
     @ObservationIgnored let openNotes: () -> Void
+    @ObservationIgnored var openWeather: () -> Void = {}
     @ObservationIgnored let moveNotes: () -> String?
     var startsAtLogin = LoginItem.isOn
     var loginProblem: String?
@@ -79,6 +82,8 @@ final class SettingsModel {
         while !Task.isCancelled {
             Clipboard.shared.refreshAccess()
             if spotlightIsOn != SpotlightKey.isOn() { spotlightIsOn.toggle() }
+            if selectionIsAllowed != Selection.shared.isAllowed() { selectionIsAllowed.toggle() }
+            let ai = Assistant.status(); if aiStatus != ai { aiStatus = ai }
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
@@ -157,9 +162,13 @@ struct SettingsView: View {
         case .events: eventsPage
         case .sums: sumsPage
         case .money: moneyPage
+        case .weather: weatherPage
+        case .sport: sportPage
+        case .news: newsPage
         case .timers: timersPage
         case .clips: clipsPage
         case .apps: appsPage
+        case .ask: askPage
         case .notes: notesPage
         }
     }
@@ -174,9 +183,11 @@ struct SettingsView: View {
                     Text(page.about).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if let toggle = page.toggle { Toggle(page.name, isOn: toggle).labelsHidden().toggleStyle(.switch) }
+                if let toggle = page.toggle { Toggle(page.name, isOn: toggle).labelsHidden().toggleStyle(.switch).disabled(page.isLastOn) }
             }
-            if let light = model.light(page), page != .events { LightRow(light: light) }
+            if page.isLastOn { note("This is the only feature that's on. To turn it off, turn another one on first.") }
+            // A plain "Ready" adds nothing beside a switch that's on.
+            if let light = model.light(page), page != .events, light.colour != .green || !light.detail.isEmpty { LightRow(light: light) }
         }
     }
 
@@ -200,8 +211,7 @@ struct SettingsView: View {
                         }
                         Spacer(minLength: 8)
                         if let light { LightDot(light: light, size: 11).allowsHitTesting(false) }
-                        if let toggle = page.toggle { Toggle(page.name, isOn: toggle).labelsHidden().toggleStyle(.switch).controlSize(.small) }
-                        else { Text("Always on").font(.callout).foregroundStyle(.secondary).allowsHitTesting(false) }
+                        if let toggle = page.toggle { Toggle(page.name, isOn: toggle).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(page.isLastOn) }
                         Image(systemName: "chevron.right").fontWeight(.semibold).foregroundStyle(.tertiary).frame(width: 16, height: 26).allowsHitTesting(false).accessibilityHidden(true)
                     }
                     // The whole row opens the page, right to its edges. Buttons and switches in it still work.
@@ -212,7 +222,7 @@ struct SettingsView: View {
                     }
                 }
             } header: { Text("Features") } footer: {
-                Text("Green means ready. Amber needs something from you, and red isn't working until it's put right.").font(.callout).foregroundStyle(.secondary)
+                note("Green is ready, amber needs something from you, and red isn't working. At least one feature stays on.")
             }
         }
         .formStyle(.grouped)
@@ -222,15 +232,10 @@ struct SettingsView: View {
         Form {
             heading(.sums)
             if prefs.sumsEnabled {
-                Section("Things to try") {
-                    ForEach([("20% of 85", "17"), ("(12 + 34) × 2.5", "115"), ("20% off 50", "40"), ("square root of 144", "12")], id: \.0) { typed, answer in
-                        LabeledContent(typed) { Text(answer).monospacedDigit() }
-                    }
+                Section("Try typing") {
+                    ForEach([("20% of 85", "17"), ("(12 + 34) × 2.5", "115"), ("20% off 50", "40"), ("square root of 144", "12")], id: \.0) { Example(typed: $0.0, result: $0.1) }
                 }
-                Section {
-                    LabeledContent("Copy the answer") { Text("Return").foregroundStyle(.secondary) }
-                    LabeledContent("Open the sum in Calculator") { Text("Click Calculator").foregroundStyle(.secondary) }
-                }
+                Section { KeyRow(what: "Copy the answer", keys: ["return"]) } header: { Text("Keys") } footer: { note("You can also click Calculator, beside the answer, to open the sum there.") }
             }
         }
         .formStyle(.grouped)
@@ -246,20 +251,24 @@ struct SettingsView: View {
                         ForEach(Currency.all) { Text("\($0.flag)  \($0.name)").tag($0.code) }
                     }
                 } footer: {
-                    Text("Shown first, and settles whose dollars “$” means.").font(.callout).foregroundStyle(.secondary)
+                    note("Shown first in the results. It also decides which country's dollar “$” means.")
                 }
-                Section {
-                    LabeledContent("£5") { Text("Every currency ticked below").foregroundStyle(.secondary) }
-                    LabeledContent("5 gbp to $") { Text("Just that one").foregroundStyle(.secondary) }
-                    LabeledContent("5 uk to Japan") { Text("Country names work too").foregroundStyle(.secondary) }
-                    LabeledContent("Copy the picked amount") { Text("Return").foregroundStyle(.secondary) }
+                Section("Try typing") {
+                    Example(typed: "£5", result: "All the currencies you've ticked")
+                    Example(typed: "5 gbp to usd", result: "US dollars only")
+                    Example(typed: "5 uk to japan", result: "Japanese yen only")
+                }
+                Section("Keys") {
+                    KeyRow(what: "Copy the highlighted amount", keys: ["return"])
+                    KeyRow(what: "Highlight another", keys: ["arrow.up", "arrow.down"])
                 }
                 Section { ticks(Currency.official) } header: { Text("Currencies to show") } footer: {
-                    Text("Up to nine, counting the ones below. These rates come from the European Central Bank.").font(.callout).foregroundStyle(.secondary)
+                    note("Choose up to nine. You can still convert to any other by naming it.")
                 }
                 Section { ticks(Currency.more) } header: { Text("More currencies") } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("You can convert any of these by name or code, ticked or not. All rates are a guide: banks and cards add their own charges. Whole lists are fetched at once, so what you type is never sent.")
+                        Text("Rates are a guide, as banks and cards add their own charges. What you type is never sent anywhere.")
+                        Text("The main rates come from the European Central Bank.")
                         Link(RateStore.credit.name, destination: RateStore.credit.url)
                     }
                     .font(.callout).foregroundStyle(.secondary)
@@ -283,19 +292,119 @@ struct SettingsView: View {
         }
     }
 
+    private var weatherPage: some View {
+        let store = WeatherStore.shared
+        return Form {
+            heading(.weather)
+            if prefs.weatherEnabled {
+                Section("Try typing") {
+                    Example(typed: "Bedford weather", result: "The weather there now")
+                    Example(typed: "New York rain tomorrow", result: "How much, and when")
+                    Example(typed: "sunset in Paris, Texas", result: "Just the sunset")
+                    Example(typed: "weather", result: "All your favourites")
+                }
+                Section("Keys") {
+                    KeyRow(what: "Open the full forecast", keys: ["return"])
+                    KeyRow(what: "Choose another place with that name", keys: ["arrow.up", "arrow.down"])
+                }
+                Section {
+                    ForEach(store.favourites) { place in
+                        LabeledContent {
+                            Button { store.toggle(place) } label: { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain).help("Remove").accessibilityLabel("Remove \(place.name)")
+                        } label: { Text(place.name); Text(place.detail) }
+                    }
+                    Button(store.favourites.isEmpty ? "Add Favourites…" : "Open Weather…", action: model.openWeather)
+                } header: { Text("Favourites") } footer: { note("Typing just “weather” shows these, up to \(WeatherStore.most). Add one with the star beside any forecast.") }
+                Section("Units") {
+                    Picker("Temperature", selection: $prefs.weatherDegrees) { Text("Same as this Mac").tag(""); Text("Celsius").tag("c"); Text("Fahrenheit").tag("f") }
+                    Picker("Wind", selection: $prefs.weatherWind) { Text("Same as this Mac").tag(""); Text("Miles per hour").tag("mph"); Text("Kilometres per hour").tag("kmh"); Text("Metres per second").tag("ms") }
+                    Picker("Rain and snow", selection: $prefs.weatherRain) { Text("Same as this Mac").tag(""); Text("Millimetres and centimetres").tag("mm"); Text("Inches").tag("in") }
+                }
+                Section {} footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("The words you type as a place are sent to Open-Meteo to find it. If it can't, Apple Maps is asked, unless you've turned Maps off under Events & Reminders. Your favourites stay on this Mac.")
+                        Link(WeatherStore.credit.name, destination: WeatherStore.credit.url)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var sportPage: some View {
+        Form {
+            heading(.sport)
+            if prefs.sportEnabled {
+                Section { Toggle("Call it Soccer", isOn: $prefs.saysSoccer) } footer: { note("Changes the name of this module everywhere in BarBuddy. You can type “football” or “soccer” either way.") }
+                Section("Try typing") {
+                    Example(typed: "Arsenal", result: "Score, next match and form")
+                    Example(typed: "Man Utd fixtures", result: "What's coming up")
+                    Example(typed: "Premier League table", result: "The whole table")
+                    Example(typed: "\(prefs.footballName.lowercased()) scores", result: "Everything on today")
+                }
+                Section("Keys") {
+                    KeyRow(what: "See fixtures, results and the table", keys: ["return"])
+                    KeyRow(what: "Move between them", keys: ["arrow.up", "arrow.down"])
+                }
+                Section {
+                    LabeledContent("England", value: "Premier League")
+                    LabeledContent("Europe", value: "Champions, Europa and Conference Leagues")
+                    LabeledContent("Germany", value: "Top three leagues and the German Cup")
+                    LabeledContent("Netherlands", value: "Eredivisie")
+                } header: { Text("What's covered") } footer: { note("A place name by itself, like “Liverpool”, could mean anything, so add a word: “Liverpool score”.") }
+                Section {} footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Scores are entered by volunteers, so live ones can lag or have gaps. The match clock is worked out from the kick-off time. BarBuddy asks only for a whole competition, never for what you typed. It gives its own name and web address, as OpenLigaDB asks, but nothing about you.")
+                        Link(SportStore.credit.name, destination: SportStore.credit.url)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var newsPage: some View {
+        Form {
+            heading(.news)
+            if prefs.newsEnabled {
+                Section("Try typing") {
+                    Example(typed: "news", result: "Today's top stories")
+                    Example(typed: "tech news", result: "One section")
+                    Example(typed: "news about Ukraine", result: "Anything you name")
+                    Example(typed: "Arsenal news", result: "A team, person or place")
+                }
+                Section("Keys") {
+                    KeyRow(what: "Open the article", keys: ["return"])
+                    KeyRow(what: "Choose another", keys: ["arrow.up", "arrow.down"])
+                }
+                Section {} footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Headlines come from the Guardian and NPR. BarBuddy fetches their latest and searches them on this Mac, so what you ask about isn't sent. If there's nothing, you can choose to search Google News instead.")
+                        Link("The Guardian", destination: URL(string: "https://www.theguardian.com")!)
+                        Link("NPR", destination: URL(string: "https://www.npr.org")!)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
     private var clipsPage: some View {
         Form {
             heading(.clips)
             if prefs.clipsEnabled {
                 Section {
-                    Picker("Keep things for", selection: $prefs.clipSeconds) {
+                    Picker("Keep copies for", selection: $prefs.clipSeconds) {
                         ForEach([(3600, "1 hour"), (86400, "1 day"), (7 * 86400, "1 week"), (14 * 86400, "2 weeks"), (30 * 86400, "1 month"), (90 * 86400, "3 months"), (0, "Until I remove them")], id: \.0) { Text($0.1).tag($0.0) }
                     }
-                    Picker("Keep at most", selection: $prefs.clipLimit) { ForEach([50, 100, 200, 500], id: \.self) { Text("\($0) items").tag($0) } }
-                    Toggle("Save pictures", isOn: $prefs.clipsKeepImages)
-                    Toggle("Save copied files", isOn: $prefs.clipsKeepFiles)
-                } header: { Text("History") } footer: {
-                    Text("Text is always saved. Turning pictures or files off affects new copies only. Choosing a shorter time or fewer items removes the extra ones straight away.").font(.callout).foregroundStyle(.secondary)
+                    Picker("Maximum number", selection: $prefs.clipLimit) { ForEach([50, 100, 200, 500], id: \.self) { Text("\($0) items").tag($0) } }
+                    Toggle("Include pictures", isOn: $prefs.clipsKeepImages)
+                    Toggle("Include files", isOn: $prefs.clipsKeepFiles)
+                } header: { Text("What to keep") } footer: {
+                    note("Choosing a shorter time or a smaller number deletes the oldest copies straight away.")
                 }
                 .onChange(of: [prefs.clipSeconds, prefs.clipLimit]) { Clipboard.shared.tidy() }
             }
@@ -304,7 +413,7 @@ struct SettingsView: View {
                     let clips = Clipboard.shared.clips
                     Text(clips.isEmpty ? "Nothing" : "\(clips.count == 1 ? "1 item" : "\(clips.count) items"), \(Clipboard.shared.size.formatted(.byteCount(style: .file)))").foregroundStyle(.secondary)
                 }
-                LabeledContent(model.isClearing ? "This can't be undone" : "Clear everything") {
+                LabeledContent(model.isClearing ? "This can't be undone" : "Delete the whole history") {
                     if model.isClearing {
                         HStack {
                             Button("Cancel") { model.isClearing = false }
@@ -312,19 +421,19 @@ struct SettingsView: View {
                         }
                     } else { Button("Clear History…") { model.isClearing = true }.disabled(Clipboard.shared.clips.isEmpty) }
                 }
-                LabeledContent(model.isResetting ? "Let these be saved again?" : "Never remembered") {
+                LabeledContent(model.isResetting ? "Allow these to be saved again?" : "Blocked copies") {
                     HStack {
                         let count = Clipboard.shared.neverCount
-                        Text(count == 0 ? "Nothing" : count == 1 ? "1 copy" : "\(count) copies").foregroundStyle(.secondary)
+                        Text(count == 0 ? "None" : count == 1 ? "1 copy" : "\(count) copies").foregroundStyle(.secondary)
                         if model.isResetting {
                             Button("Cancel") { model.isResetting = false }
-                            Button("Reset") { Clipboard.shared.forgetNever(); model.isResetting = false }
-                        } else { Button("Reset…") { model.isResetting = true }.disabled(count == 0) }
+                            Button("Unblock") { Clipboard.shared.forgetNever(); model.isResetting = false }
+                        } else { Button("Unblock All…") { model.isResetting = true }.disabled(count == 0) }
                     }
                 }
             } header: { Text("Privacy") } footer: {
-                Text("The history stays on this Mac. It isn't synced or backed up. Passwords copied from Apple's Passwords app, Bitwarden, 1Password and similar apps aren't saved, but ones copied from a web page can be. For those, choose “Never remember this copy” beside it in the history. BarBuddy then keeps only a small scrambled fingerprint, not the copy itself. Reset lets them all be saved again.\(prefs.clipsEnabled ? "" : " Turning this off stops saving, but keeps what's already here until it's cleared.")")
-                    .font(.callout).foregroundStyle(.secondary)
+                note("Copies from Apple's Passwords app, 1Password, Bitwarden and similar apps aren't saved, but a password copied from a web page can be. To block one, choose “Never remember this copy” beside it in the history.\(prefs.clipsEnabled ? "" : " Turning this off keeps what's already saved until you delete it.")")
+                    .help("For each blocked copy, BarBuddy keeps only a small scrambled fingerprint, not the copy itself")
             }
         }
         .formStyle(.grouped)
@@ -335,29 +444,79 @@ struct SettingsView: View {
         Form {
             heading(.apps)
             if prefs.appsEnabled {
-                Section {
-                    LabeledContent("Open the picked app") { Text("Return").foregroundStyle(.secondary) }
-                    LabeledContent("Pick another") { Text("↑ ↓").foregroundStyle(.secondary) }
-                    LabeledContent("Favourites") { Button("Forget Which Apps I Open") { prefs.appUses = [:] }.disabled(prefs.appUses.isEmpty) }
-                } footer: {
-                    Text("Apps you open most from the bar come first. If you add a day, such as “music tomorrow”, it's a reminder instead.").font(.callout).foregroundStyle(.secondary)
+                Section("Try typing") {
+                    Example(typed: "saf", result: "Safari")
+                    Example(typed: "system set", result: "System Settings")
                 }
+                Section("Keys") {
+                    KeyRow(what: "Open the highlighted app", keys: ["return"])
+                    KeyRow(what: "Highlight another", keys: ["arrow.up", "arrow.down"])
+                }
+                Section {
+                    LabeledContent("Apps you open most come first") { Button("Reset") { prefs.appUses = [:] }.disabled(prefs.appUses.isEmpty) }
+                } header: { Text("Order") } footer: { note("Reset makes BarBuddy forget which apps you open most.") }
                 if prefs.barShortcut?.isSameKeys(.commandSpace) != true {
                     Section {
-                        LabeledContent("Use the bar in place of Spotlight") { Button("Open It with ⌘ Space") { prefs.barShortcut = .commandSpace; model.claimShortcuts() } }
-                    }
+                        LabeledContent("Open the bar with ⌘ Space") { Button("Use ⌘ Space") { prefs.barShortcut = .commandSpace; model.claimShortcuts() } }
+                    } header: { Text("Use instead of Spotlight") } footer: { note("You can change this back in Bar & Shortcuts.") }
                 }
             }
         }
         .formStyle(.grouped)
     }
 
+    private var askPage: some View {
+        Form {
+            heading(.ask)
+            if prefs.askEnabled {
+                Section {
+                    Toggle("Use text in other apps", isOn: $prefs.readsSelection)
+                        .onChange(of: prefs.readsSelection) { _, on in if on, !Selection.shared.isAllowed() { Selection.askForAccess() } }
+                    if model.aiStatus == .ready, let light = model.selectionLight, light.colour == .green { LightRow(light: light) }
+                } header: { Text("Text in other apps") } footer: {
+note("Highlight text in another app, open the bar and type “make this shorter”. Press Return to swap in the new version. With nothing highlighted, “summarise this” uses the window behind the bar. Buttons, or the up and down arrows, switch between highlighted text, the screen and your clipboard. Some apps don't share their text.\n\nThis needs the Accessibility permission, which lets an app read and control others. BarBuddy uses it only for this. If you leave it off, copy the text first instead.")
+                }
+                Section {
+                    Toggle("Look up facts on Wikipedia", isOn: $prefs.looksUpFacts)
+                } header: { Text("Facts") } footer: {
+                    note("Questions such as “How old is Gordon Ramsay?” are looked up, because the AI's memory is patchy. The words of your question go to Wikipedia, with BarBuddy's name and web address but nothing about you. Text from your apps, copied text and personal questions are never sent. Turn this off and the AI answers from memory.")
+                }
+                Section {
+                    ForEach([("Tell the time anywhere", "“Time in Thailand”"), ("Look up facts", "“How old is Gordon Ramsay?”"), ("Count days and convert units", "“5 miles in km”"), ("Rewrite, shorten or fix text", "“Make this more professional”"), ("Summarise or translate text", "“Translate this to French”"), ("Read the window behind the bar", "“Summarise this email”"), ("Count words exactly", "“How many words is this?”"), ("Answer simple questions", "“Why is the sky blue?”"),
+                             ("Write short pieces", "“Write me a birthday message”"), ("Describe or read a picture", "Paste it in first with ⌘ V")], id: \.0) { able($0.0, $0.1, true) }
+                } header: { Text("What it can do") } footer: {
+                    note("This uses Apple Intelligence, the AI built into your Mac. It works with words and pictures, but it can't carry out actions like Siri can.")
+                }
+                Section {
+                    ForEach([("Send messages or make calls", "“Text Mum I'm late”"), ("Play music or open files", "“Play some jazz”"), ("Change your Mac's settings", "“Turn on Dark Mode”"),
+                             ("Follow the latest", "News, prices or scores"), ("Search your emails, calendar or files", "“What's on tomorrow?”")], id: \.0) { able($0.0, $0.1, false) }
+                } header: { Text("What it can't do") } footer: {
+                    note("AI can be wrong, so check anything important.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func able(_ what: String, _ example: String, _ can: Bool) -> some View {
+        LabeledContent { Text(example).foregroundStyle(.secondary) } label: {
+            Label { Text(what) } icon: { Image(systemName: can ? "checkmark.circle.fill" : "xmark.circle.fill").foregroundStyle(can ? .green : .red) }
+        }
+        .accessibilityElement(children: .combine).accessibilityHint(can ? "It can do this" : "It can't do this")
+    }
+
     private var timersPage: some View {
         Form {
             heading(.timers)
             if prefs.timersEnabled {
+            Section("Try typing") {
+                Example(typed: "10 minute timer", result: "Starts a timer")
+                Example(typed: "set an alarm for 3pm", result: "Counts down to 3pm")
+                Example(typed: "stopwatch", result: "Opens a stopwatch")
+                Example(typed: "pomodoro 50/10", result: "50 minutes of work, 10 of rest")
+            }
             Section("Stopwatch") {
-                Toggle("Start as soon as it opens", isOn: $prefs.stopwatchStartsAtOnce)
+                Toggle("Start counting as soon as it opens", isOn: $prefs.stopwatchStartsAtOnce)
                 size(.stopwatch)
             }
             Section("Pomodoro") {
@@ -365,10 +524,10 @@ struct SettingsView: View {
                 LabeledContent("Rest") { LengthField(seconds: $prefs.restSeconds, smallest: 60, largest: 10 * 3600) }
                 size(.pomodoro)
             }
-            Section("Timer") {
-                LabeledContent("Starting time") { LengthField(seconds: $prefs.timerSeconds, smallest: 1, largest: TimeText.longest) }
+            Section {
+                LabeledContent("Usual length") { LengthField(seconds: $prefs.timerSeconds, smallest: 1, largest: TimeText.longest) }
                 size(.timer)
-            }
+            } header: { Text("Timer") } footer: { note("To set a length, type 25 for 25 minutes, or 1:30:00 for an hour and a half.") }
             Section {
                 Toggle("Play sounds", isOn: $prefs.timerSounds)
                 if prefs.timerSounds {
@@ -380,12 +539,10 @@ struct SettingsView: View {
                         }
                         .frame(width: 220)
                     }
-                    LabeledContent("Work or a timer is over") { Button("Play") { TimerCenter.shared.play(.sparkle, always: true) } }
-                    LabeledContent("Rest is over") { Button("Play") { TimerCenter.shared.play(.doubleBeep, always: true) } }
+                    LabeledContent("When a timer or work ends") { Button("Play") { TimerCenter.shared.play(.sparkle, always: true) } }
+                    LabeledContent("When a rest ends") { Button("Play") { TimerCenter.shared.play(.doubleBeep, always: true) } }
                 }
-            } header: { Text("Sounds") } footer: {
-                Text("Type times as minutes, like 25, or in full, like 1:30:00.").font(.callout).foregroundStyle(.secondary)
-            }
+            } header: { Text("Sounds") }
             }
         }
         .formStyle(.grouped)
@@ -402,12 +559,11 @@ struct SettingsView: View {
                 Text("\(Int((prefs.scale(kind) * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
             }
         }
-        Toggle("Remember position", isOn: Binding { prefs.rememberedPills.contains(kind.rawValue) } set: { on in
+        Toggle("Open where I last put it", isOn: Binding { prefs.rememberedPills.contains(kind.rawValue) } set: { on in
             prefs.rememberedPills.removeAll { $0 == kind.rawValue }
             if on { prefs.rememberedPills.append(kind.rawValue) }
         })
-        .help("New ones open where you last dragged one to")
-        Toggle("Show a preview on screen", isOn: Binding { TimerCenter.shared.previews[kind] != nil } set: { TimerCenter.shared.setPreview(kind, $0) })
+        Toggle("Show an example on screen", isOn: Binding { TimerCenter.shared.previews[kind] != nil } set: { TimerCenter.shared.setPreview(kind, $0) })
     }
 
     private var notesPage: some View {
@@ -415,20 +571,21 @@ struct SettingsView: View {
             heading(.notes)
             if prefs.notesEnabled {
             Section("Opening") {
-                LabeledContent("Open notes") { ShortcutRecorder(shortcut: $prefs.notesShortcut, key: .notes, model: model) }
+                LabeledContent("Shortcut") { ShortcutRecorder(shortcut: $prefs.notesShortcut, key: .notes, model: model) }
                 if let warning = model.warnings[.notes] { Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
-                LabeledContent("Notes window") { Button("Open Notes", action: model.openNotes) }
+                LabeledContent("Your notes") { Button("Open Notes", action: model.openNotes) }
             }
             Section {
                 Picker("Font for new notes", selection: $prefs.notesFont) {
                     ForEach(NoteFonts.families, id: \.self) { Text($0).font(Font(NoteFonts.font($0, 13) as CTFont)).tag($0) }
                 }
-                Toggle("Show line styles in the margin", isOn: $prefs.notesShowsStyles)
-            } header: { Text("Writing") } footer: {
-                Text("At the start of a line, type /t/ for a title, /h1/ for a heading, /h2/ for a subheading or /b/ for body text. <h1> works too.").font(.callout).foregroundStyle(.secondary)
-            }
+                Toggle("Show each line's style beside it", isOn: $prefs.notesShowsStyles)
+            } header: { Text("Writing") }
+            Section {
+                ForEach([("/t/", "Title"), ("/h1/", "Heading"), ("/h2/", "Subheading"), ("/b/", "Body text")], id: \.0) { Example(typed: $0.0, result: $0.1) }
+            } header: { Text("Quick styles") } footer: { note("Type one of these at the start of a line in a note.") }
             } else {
-                Section { Text("Turning this off hides notes but never deletes them.").font(.callout).foregroundStyle(.secondary) }
+                Section { note("Your notes are kept while this is off.") }
             }
         }
         .formStyle(.grouped)
@@ -439,23 +596,23 @@ struct SettingsView: View {
             Section("Shortcuts") {
                 LabeledContent("Open the bar") { ShortcutRecorder(shortcut: $prefs.barShortcut, key: .bar, model: model) }
                 if let warning = model.warnings[.bar] { Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
-                Toggle("Turn off Spotlight's shortcut (⌘ Space)", isOn: $prefs.pausesSpotlight)
+                Toggle("Stop ⌘ Space opening Spotlight", isOn: $prefs.pausesSpotlight)
                 if let light = model.spotlightLight { LightRow(light: light) }
-                if prefs.barShortcut?.isSameKeys(.commandSpace) == true, !prefs.appsEnabled { LabeledContent("Spotlight also opens apps") { Button("Turn On App Search") { prefs.appsEnabled = true } } }
+                if prefs.barShortcut?.isSameKeys(.commandSpace) == true, !prefs.appsEnabled { LabeledContent("Open apps from the bar too") { Button("Turn On App Search") { prefs.appsEnabled = true } } }
             }
             Section("Opening") {
-                LabeledContent("Opening animation") {
+                LabeledContent("Animation") {
                     HStack {
                         Picker("Opening animation", selection: $prefs.entrance) { ForEach(Entrance.allCases, id: \.self) { Text($0.name).tag($0) } }.labelsHidden().fixedSize()
                         Button("Try It", action: model.tryBar)
                     }
                 }
-                Toggle("Remember unfinished text", isOn: $prefs.remembersText)
+                Toggle("Keep unfinished text when the bar closes", isOn: $prefs.remembersText)
             }
             Section {
-                Toggle("Dim the rest of the screen", isOn: $prefs.dimsScreen)
+                Toggle("Dim and blur the background", isOn: $prefs.dimsScreen)
                 if prefs.dimsScreen, ScreenDimmer.canBlur {
-                    LabeledContent("Blur") {
+                    LabeledContent("Blur strength") {
                         Slider(value: $prefs.dimBlur, in: 0...1) { Text("Blur") } minimumValueLabel: { Text("None") } maximumValueLabel: { Text("Strong") } onEditingChanged: { isDragging in
                             // Shows it for real, behind this window, for as long as the slider is held.
                             guard isDragging, let window = NSApp.windows.first(where: { $0.title == "BarBuddy Settings" }) else { ScreenDimmer.shared.hide(); return }
@@ -466,18 +623,18 @@ struct SettingsView: View {
                     }
                 }
             } header: { Text("Background") } footer: {
-                Text(prefs.dimsScreen ? "Darkens everything behind the bar while it's open. Drag the slider to see the blur behind this window. The small half-filled circle on the bar turns this on and off too." : "Darkens and softly blurs everything behind the bar while it's open.").font(.callout).foregroundStyle(.secondary)
+                note("Helps the bar stand out. The half-filled circle on the bar turns this on and off too.")
             }
-            Section("Look") {
-                Picker("Font", selection: $prefs.font) {
+            Section("Font") {
+                Picker("Font in the bar", selection: $prefs.font) {
                     ForEach(BarFont.allCases, id: \.self) { Text($0.name).font($0.font(13)).tag($0) }
                 }
                 Text("Dinner with Mum, tomorrow at 6pm").font(prefs.font.font(20)).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 6)
             }
             Section {
                 TabOrderList(model: model)
-            } header: { Text("Tab order") } footer: {
-                Text("Drag to rearrange. Tab and the bar's mode list both use this order. Shift-Tab goes backwards.").font(.callout).foregroundStyle(.secondary)
+            } header: { Text("Mode order") } footer: {
+                note("Press Tab in the bar to move through these, or Shift-Tab to go back. Drag to change the order.")
             }
         }
         .formStyle(.grouped)
@@ -486,34 +643,40 @@ struct SettingsView: View {
     private var eventsPage: some View {
         Form {
             heading(.events)
-            Section("Access") {
-                LightRow(light: model.access(.event))
-                LightRow(light: model.access(.reminder))
-                LightRow(light: model.contactsLight)
-                LightRow(light: model.locationLight)
-            }
-            Section("New items") {
-                Picker("Calendar", selection: $prefs.calendarID) {
-                    Text("Apple Calendar's default").tag("")
-                    ForEach(store.calendars, id: \.calendarIdentifier) { Text($0.title).tag($0.calendarIdentifier) }
+            if prefs.eventsEnabled {
+                Section("Try typing") {
+                    Example(typed: "dinner with Mum tomorrow at 7pm", result: "An event")
+                    Example(typed: "buy milk tomorrow", result: "A reminder")
                 }
-                Picker("Reminder list", selection: $prefs.listID) {
-                    Text("Apple Reminders' default").tag("")
-                    ForEach(store.lists, id: \.calendarIdentifier) { Text($0.title).tag($0.calendarIdentifier) }
+                Section("Permissions") {
+                    LightRow(light: model.access(.event))
+                    LightRow(light: model.access(.reminder))
+                    LightRow(light: model.contactsLight)
+                    LightRow(light: model.locationLight)
                 }
-                Picker("Event length", selection: $prefs.eventMinutes) {
-                    ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { Text(Self.length($0)).tag($0) }
+                Section("New events and reminders") {
+                    Picker("Add events to", selection: $prefs.calendarID) {
+                        Text("Apple Calendar's default").tag("")
+                        ForEach(store.calendars, id: \.calendarIdentifier) { Text($0.title).tag($0.calendarIdentifier) }
+                    }
+                    Picker("Add reminders to", selection: $prefs.listID) {
+                        Text("Apple Reminders' default").tag("")
+                        ForEach(store.lists, id: \.calendarIdentifier) { Text($0.title).tag($0.calendarIdentifier) }
+                    }
+                    Picker("Events last", selection: $prefs.eventMinutes) {
+                        ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { Text(Self.length($0)).tag($0) }
+                    }
                 }
-            }
-            Section("Times of day") {
-                ForEach(DayPart.allCases, id: \.self) { part in
-                    DatePicker(part.rawValue.capitalized, selection: time(part), displayedComponents: .hourAndMinute)
+                Section {
+                    ForEach(DayPart.allCases, id: \.self) { part in
+                        DatePicker(part.rawValue.capitalized, selection: time(part), displayedComponents: .hourAndMinute)
+                    }
+                } header: { Text("Times of day") } footer: { note("Used when you type a time in words, such as “lunch with Sam tomorrow afternoon”.") }
+                Section {
+                    Toggle("Suggest places from Apple Maps", isOn: $prefs.searchesMaps)
+                } header: { Text("Places") } footer: {
+                    note("Apple receives only the place you type and, if you allow it, your location. BarBuddy never saves your location.")
                 }
-            }
-            Section {
-                Toggle("Suggest places from Apple Maps", isOn: $prefs.searchesMaps)
-            } header: { Text("Places") } footer: {
-                Text("Sends Apple only the words typed as a place and, if you allow it, your location. BarBuddy never saves your location. Contacts are searched on this Mac.").font(.callout).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -522,7 +685,7 @@ struct SettingsView: View {
     private var generalPage: some View {
         Form {
             Section {
-                Toggle("Start at login", isOn: $model.startsAtLogin).onChange(of: model.startsAtLogin) { _, on in
+                Toggle("Open BarBuddy when I log in", isOn: $model.startsAtLogin).onChange(of: model.startsAtLogin) { _, on in
                     guard on != LoginItem.isOn else { return }
                     do {
                         try LoginItem.set(on)
@@ -546,7 +709,7 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("Puts your Mac back as it was: Spotlight's shortcut returns, BarBuddy stops opening at login, and its settings, permissions and clipboard history are deleted for good. The app goes to the Trash. Your notes, events and reminders are kept.").font(.callout).foregroundStyle(.secondary)
+                note("Moves BarBuddy to the Trash, deletes its settings, permissions and clipboard history for good, and gives ⌘ Space back to Spotlight. Your notes, events and reminders are kept.")
             }
         }
         .formStyle(.grouped)
@@ -565,6 +728,45 @@ struct SettingsView: View {
 
     private static func length(_ m: Int) -> String {
         Duration.seconds(m * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
+    }
+}
+
+/// The small print under a section.
+@MainActor private func note(_ words: String) -> some View { Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+
+/// Something to type in the bar, drawn like the bar, and what it gives.
+private struct Example: View {
+    var typed: String
+    var result: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(typed).padding(.horizontal, 11).padding(.vertical, 4).background(.primary.opacity(0.07), in: .capsule)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Text(result).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What a key does, with the key drawn as on the keyboard.
+private struct KeyRow: View {
+    var what: String
+    var keys: [String]
+
+    var body: some View {
+        LabeledContent(what) {
+            HStack(spacing: 5) {
+                if keys == ["return"] { Text("Return").foregroundStyle(.secondary) }
+                ForEach(keys, id: \.self) { key in
+                    Image(systemName: key).font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 22)
+                        .background(.background, in: .rect(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.18), lineWidth: 1) }
+                        .accessibilityLabel(key == "return" ? "Return" : key == "arrow.up" ? "Up arrow" : "Down arrow")
+                }
+            }
+        }
     }
 }
 

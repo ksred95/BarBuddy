@@ -64,7 +64,17 @@ enum Theme {
 
     static let sum = Color.blue
     static let money = Color.mint
+    /// Yellow, deeper in light mode so it can still be read.
+    static let weather = purple(light: (0.95, 0.7, 0), dark: (1, 0.84, 0.16))
+    /// For shapes, which show up well enough to be a proper yellow everywhere.
+    static let brightWeather = Color(red: 1, green: 0.8, blue: 0.08)
+    /// The green of a pitch, more yellow than a reminder's.
+    static let sport = purple(light: (0.33, 0.55, 0), dark: (0.68, 0.9, 0.2))
+    static let brightSport = Color(red: 0.6, green: 0.85, blue: 0.1)
+    static let news = Color.pink
     static let apps = Color.teal
+    /// A deep purple, lifted in dark mode so it can still be read.
+    static let ask = purple(light: (0.34, 0.09, 0.62), dark: (0.66, 0.42, 1))
     /// White, as asked for, except in light mode, where it would vanish against the glass.
     static let clips = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .white : .black.withAlphaComponent(0.8) })
 
@@ -75,7 +85,11 @@ enum Theme {
         case .stopwatch, .timer, .pomodoro: timer
         case .calculator: sum
         case .currency: money
+        case .weather: weather
+        case .sport: sport
+        case .news: news
         case .apps: apps
+        case .ask: ask
         case .auto: kind == nil ? .purple : kind == .event ? .red : .green
         }
     }

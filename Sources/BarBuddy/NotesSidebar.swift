@@ -267,7 +267,13 @@ final class NotesSidebar: NSViewController, NSOutlineViewDataSource, NSOutlineVi
         let row = outline.row(for: field)
         guard row >= 0, let node = outline.item(atRow: row) as? NoteNode else { return }
         let name = field.stringValue
-        if name.trimmingCharacters(in: .whitespaces).isEmpty || name == node.title {
+        let isEmpty = name.trimmingCharacters(in: .whitespaces).isEmpty
+        if isEmpty, node.kind == .note {
+            field.stringValue = node.title
+            if commitsAtOnce { controller.clearTitle(node.url) } else { DispatchQueue.main.async { [controller] in controller.clearTitle(node.url) } }
+            return
+        }
+        if isEmpty || name == node.title {
             field.stringValue = node.title
             if missedUpdate { DispatchQueue.main.async { [controller] in controller.refreshSoon() } }
             return

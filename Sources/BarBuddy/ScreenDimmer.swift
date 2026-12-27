@@ -5,7 +5,8 @@ import QuartzCore
 @MainActor
 final class ScreenDimmer: NSObject {
     static let shared = ScreenDimmer()
-    static let mostBlur = 30.0
+    /// Measured to look the same as the 30 the older blur used, so a chosen level still looks as it did.
+    static let mostBlur = 10.5
     private static let darkness = 0.35
 
     private(set) var windows: [NSWindow] = []
@@ -62,27 +63,68 @@ final class ScreenDimmer: NSObject {
 
     private func draw() {
         for window in windows {
-            window.backgroundColor = NSColor.black.withAlphaComponent(max(0.01, Self.darkness))
-            // The blur grows as the whole layer fades in. The blur only moves in whole steps, and the fade hides them.
+            // The blur grows as the whole window fades in.
             window.alphaValue = shown
-            Self.setBlur?(Self.connection?() ?? 0, Int32(window.windowNumber), Int32((blur * Self.mostBlur * min(1, 0.3 + shown * 0.7)).rounded()))
+            (window.contentView as? BlurView)?.radius = blur * Self.mostBlur * min(1, 0.3 + shown * 0.7)
         }
     }
 
     private static func makeWindow() -> NSWindow {
         let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.isOpaque = false; window.hasShadow = false; window.ignoresMouseEvents = true
+        window.isOpaque = false; window.backgroundColor = .clear; window.contentView = BlurView(darkness: darkness); window.hasShadow = false; window.ignoresMouseEvents = true
         window.animationBehavior = .none; window.isReleasedWhenClosed = false; window.hidesOnDeactivate = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         window.setAccessibilityElement(false)
         return window
     }
 
-    // Apple's own blur has one fixed strength. This private one can be adjusted; without it, the screen only darkens.
-    private static let connection = function("CGSMainConnectionID", (@convention(c) () -> Int32).self)
-    private static let setBlur = function("CGSSetWindowBackgroundBlurRadius", (@convention(c) (Int32, Int32, Int32) -> Int32).self)
-    static var canBlur: Bool { connection != nil && setBlur != nil }
-    private static func function<T>(_ name: String, _ type: T.Type) -> T? {
-        dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: type) }
+    static var canBlur: Bool { BlurView.canBlur }
+}
+
+/// Darkens and blurs whatever is behind its window, with the same kind of layer Apple's own materials use.
+/// The older way, blurring the whole window with a private call, was redrawn only in patches as things
+/// changed on top, and left faint boxes across the bar's glass. Screenshots never showed them.
+private final class BlurView: NSView {
+    private static let layerType = NSClassFromString("CABackdropLayer") as? CALayer.Type
+    /// Apple's own blur has one fixed strength. This private one can be adjusted; without it, the screen only darkens.
+    private static func makeFilter() -> NSObject? {
+        let make = NSSelectorFromString("filterWithType:")
+        guard let type = NSClassFromString("CAFilter") as? NSObject.Type, type.responds(to: make) else { return nil }
+        return type.perform(make, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject
+    }
+    static let canBlur = layerType != nil && makeFilter() != nil
+
+    private var behind: CALayer?
+    private let shade = CALayer()
+    var radius = 0.0 {
+        didSet {
+            guard radius != oldValue, let behind else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            behind.isHidden = radius < 0.25
+            behind.setValue(radius, forKeyPath: "filters.blur.inputRadius")
+            CATransaction.commit()
+        }
+    }
+
+    init(darkness: Double) {
+        super.init(frame: .zero)
+        layer = CALayer(); wantsLayer = true
+        if let type = Self.layerType, let filter = Self.makeFilter() {
+            filter.setValue("blur", forKey: "name"); filter.setValue(true, forKey: "inputNormalizeEdges"); filter.setValue(0, forKey: "inputRadius")
+            let behind = type.init()
+            behind.filters = [filter]; behind.isHidden = true
+            behind.setValue(true, forKey: "windowServerAware")
+            layer?.addSublayer(behind); self.behind = behind
+        }
+        shade.backgroundColor = NSColor.black.withAlphaComponent(darkness).cgColor
+        layer?.addSublayer(shade)
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        behind?.frame = bounds; shade.frame = bounds
+        CATransaction.commit()
     }
 }

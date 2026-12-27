@@ -42,6 +42,8 @@ extension SelfCheck {
         defer { (prefs.sumsEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.appUses, prefs.pausesSpotlight, prefs.clipSeconds, prefs.clipLimit, prefs.clipsKeepImages, prefs.tabOrder) = kept }
         (prefs.sumsEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.appUses, prefs.pausesSpotlight, prefs.clipSeconds, prefs.clipLimit, prefs.clipsKeepImages) = (true, true, true, false, [:], false, 7 * 86400, 200, true)
         prefs.tabOrder = EntryMode.order([])
+        let keptWeather = prefs.weatherEnabled; prefs.weatherEnabled = true; defer { prefs.weatherEnabled = keptWeather }
+        let keptAI = prefs.askEnabled; prefs.askEnabled = true; defer { prefs.askEnabled = keptAI }
 
         let place = FileManager.default.temporaryDirectory.appending(path: "BarBuddyFeatures-\(UUID().uuidString)", directoryHint: .isDirectory)
         clipboard.board = NSPasteboard.withUniqueName(); clipboard.folder = place
@@ -309,7 +311,7 @@ extension SelfCheck {
         enter(); check("and opens its settings", shownSettings == 1 && opened.count == openedSoFar && !bar.isVisible); prefs.appUses = [:]; bar.present(); await settle(300)
         check("opening it by hand shows settings, but not at login", AppDelegate.showsSettings(["BarBuddy"]) && !AppDelegate.showsSettings(["BarBuddy", LoginItem.quietFlag]))
         // The newer modes
-        model.toggleModes(); await settle(700); snap(bar, "f22-modes"); check("the list shows every feature", prefs.modes == [.auto, .calendar, .reminder, .stopwatch, .timer, .pomodoro, .calculator, .currency, .apps]); model.toggleModes()
+        model.toggleModes(); await settle(700); snap(bar, "f22-modes"); check("the list shows every feature", prefs.modes == [.auto, .calendar, .reminder, .stopwatch, .timer, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask]); model.toggleModes()
         model.choose(.currency); type("5"); await settle(300); check("Currency takes a bare number", model.money?.from.code == "GBP" && model.moneyRows.count > 1 && model.modeName == "Currency"); snap(bar, "f23-currency"); esc()
         type("hello"); enter(); check("and says if it can't read something", model.message != nil && model.entry == nil); await settle(200); snap(bar, "f24-unread"); esc()
         model.choose(.calculator); type("6*7"); check("Calculator answers sums", model.sum?.answer == "42" && model.modeName == "Calculator"); esc()
@@ -319,7 +321,20 @@ extension SelfCheck {
         type("music tomorrow"); check("a day makes it a reminder", model.apps.isEmpty && model.entry?.kind == .reminder); esc()
         type("call mum"); check("other words are left alone", model.apps.isEmpty && model.entry != nil); esc()
         type("stopwatch"); check("timers come before apps", model.timer?.kind == .stopwatch); esc()
-        prefs.timersEnabled = false; type("stopwatch"); check("timers can be turned off", model.timer == nil && SideButton.shown == [.clips] && prefs.modes == [.auto, .calendar, .reminder, .calculator, .currency, .apps]); await settle(); snap(bar, "f15-no-timers"); esc(); prefs.timersEnabled = true
+        prefs.timersEnabled = false; type("stopwatch"); check("timers can be turned off", model.timer == nil && SideButton.shown == [.clips] && prefs.modes == [.auto, .calendar, .reminder, .calculator, .currency, .weather, .sport, .news, .apps, .ask]); await settle(); snap(bar, "f15-no-timers"); esc(); prefs.timersEnabled = true
+        // Events and reminders can be off too
+        let keptEvents = prefs.eventsEnabled, keptNotesOn = prefs.notesEnabled, keptAsk = prefs.askEnabled; prefs.eventsEnabled = false
+        check("without events, Calendar and Reminder leave the list", prefs.modes.first == .auto && !prefs.modes.contains(.calendar) && !prefs.modes.contains(.reminder))
+        type("call mum tomorrow at 5pm"); await settle(300); check("and nothing is offered for the calendar", model.entry == nil && !model.isAsking); press(36, "\r"); await settle(300)
+        check("Return says why", model.message?.contains("turned off") == true && model.pending == nil && model.created == nil); snap(bar, "f26-no-events"); esc()
+        type("6*7"); check("sums still work", model.sum?.answer == "42"); esc(); type("timer 5 minutes"); check("so do timers", model.timer?.kind == .timer); esc()
+        prefs.eventsEnabled = true; type("call mum tomorrow at 5pm"); check("events come back", model.entry?.kind == .reminder || model.entry?.kind == .event); esc()
+        for page in SettingsPage.features where page != .events { page.toggle?.wrappedValue = false }
+        check("all but one can be off", SettingsPage.features.filter(\.isOn) == [.events] && SettingsPage.events.isLastOn)
+        SettingsPage.events.toggle?.wrappedValue = false; check("the last one stays on", prefs.eventsEnabled)
+        SettingsPage.sums.toggle?.wrappedValue = true; SettingsPage.events.toggle?.wrappedValue = false; check("until another is on", !prefs.eventsEnabled && prefs.sumsEnabled && SettingsPage.sums.isLastOn && prefs.modes == [.auto, .calculator])
+        SettingsPage.sums.toggle?.wrappedValue = false; check("then that one stays on", prefs.sumsEnabled)
+        (prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.moneyEnabled) = (true, true, true, true); prefs.weatherEnabled = true; (prefs.eventsEnabled, prefs.notesEnabled, prefs.askEnabled) = (keptEvents, keptNotesOn, keptAsk); await settle(300)
         bar.appearance = NSAppearance(named: .aqua); model.showClips(); await settle(900); snap(bar, "f16-light"); bar.appearance = nil; bar.dismiss()
 
         // Command-Space, with a pretend Spotlight
@@ -384,8 +399,15 @@ extension SelfCheck {
         for page in SettingsPage.allCases where page != .notes {
             prefs.dimsScreen = page == .bar; settingsModel.page = page; await settle(350); snap(settings, "g-\(page.rawValue)"); prefs.dimsScreen = keptDim.0
         }
+        do { // How the switches look with one feature left, and with events off
+            let on = (prefs.eventsEnabled, prefs.sumsEnabled, prefs.moneyEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.notesEnabled)
+            (prefs.moneyEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.notesEnabled, prefs.askEnabled, prefs.eventsEnabled, prefs.sumsEnabled) = (false, false, false, false, false, false, false, true); prefs.weatherEnabled = false
+            for page in [SettingsPage.overview, .sums, .events] { settingsModel.page = page; await settle(500); snap(settings, "h-one-left-\(page.rawValue)") }
+            (prefs.eventsEnabled, prefs.sumsEnabled, prefs.moneyEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.notesEnabled) = on; prefs.weatherEnabled = true
+        }
+        prefs.askEnabled = keptAI
         clipboard.follow(false); try? FileManager.default.removeItem(at: place); clipboard.board.releaseGlobally()
-        settings.orderOut(nil); prefs.pillSpots = keptSpots
+        prefs.weatherEnabled = keptWeather; settings.orderOut(nil); prefs.pillSpots = keptSpots
         (prefs.moneyEnabled, prefs.homeCode, prefs.moneyCodes) = keptMoney
         (prefs.sumsEnabled, prefs.timersEnabled, prefs.clipsEnabled, prefs.appsEnabled, prefs.appUses, prefs.pausesSpotlight, prefs.clipSeconds, prefs.clipLimit, prefs.clipsKeepImages, prefs.tabOrder) = kept
         print(failures == 0 ? "All feature checks passed" : "\(failures) checks failed")

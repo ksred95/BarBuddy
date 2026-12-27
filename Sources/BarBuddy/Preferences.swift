@@ -21,15 +21,21 @@ final class Preferences {
     var modes: [EntryMode] {
         tabOrder.filter {
             switch $0 {
-            case .auto, .calendar, .reminder: true
+            case .auto: true
+            case .calendar, .reminder: eventsEnabled
             case .stopwatch, .timer, .pomodoro: timersEnabled
             case .calculator: sumsEnabled
             case .currency: moneyEnabled
+            case .weather: weatherEnabled
+            case .sport: sportEnabled
+            case .news: newsEnabled
             case .apps: appsEnabled
+            case .ask: askEnabled
             }
         }
     }
     /// Features that can each be turned off.
+    var eventsEnabled: Bool { didSet { save(eventsEnabled, "eventsEnabled") } }
     var sumsEnabled: Bool { didSet { save(sumsEnabled, "sumsEnabled") } }
     /// Darkens and blurs the rest of the screen while the bar is open.
     var dimsScreen: Bool { didSet { save(dimsScreen, "dimsScreen") } }
@@ -44,10 +50,30 @@ final class Preferences {
     }
     /// The currencies an amount by itself is shown in.
     var moneyCodes: [String] { didSet { save(moneyCodes, "moneyCurrencies") } }
+    var weatherEnabled: Bool { didSet { save(weatherEnabled, "weatherEnabled") } }
+    var sportEnabled: Bool { didSet { save(sportEnabled, "sportEnabled") } }
+    /// What the football module is called.
+    var saysSoccer: Bool { didSet { save(saysSoccer, "saysSoccer") } }
+    var footballName: String { saysSoccer ? "Soccer" : "Football" }
+    var newsEnabled: Bool { didSet { save(newsEnabled, "newsEnabled") } }
+    /// Weather units, where blank follows the Mac's region.
+    var weatherDegrees: String { didSet { save(weatherDegrees, "weatherDegrees") } }
+    var weatherWind: String { didSet { save(weatherWind, "weatherWind") } }
+    var weatherRain: String { didSet { save(weatherRain, "weatherRain") } }
+    var weatherUnits: WeatherUnits {
+        let system = Locale.current.measurementSystem
+        return WeatherUnits(fahrenheit: weatherDegrees.isEmpty ? system == .us : weatherDegrees == "f", wind: WeatherUnits.Wind(rawValue: weatherWind) ?? (system == .metric ? .kmh : .mph), inches: weatherRain.isEmpty ? system == .us : weatherRain == "in")
+    }
     var timersEnabled: Bool { didSet { save(timersEnabled, "timersEnabled") } }
     var clipsEnabled: Bool { didSet { save(clipsEnabled, "clipsEnabled") } }
     /// Finding and opening apps from the bar.
     var appsEnabled: Bool { didSet { save(appsEnabled, "appsEnabled") } }
+    /// Asking the AI built into macOS.
+    var askEnabled: Bool { didSet { save(askEnabled, "askEnabled") } }
+    /// Whether a request can use the text highlighted in another app. Needs a permission, so it's off until asked for.
+    /// Whether questions about facts may be looked up on Wikipedia.
+    var looksUpFacts: Bool { didSet { save(looksUpFacts, "looksUpFacts") } }
+    var readsSelection: Bool { didSet { save(readsSelection, "readsSelection") } }
     /// How often each app has been opened from the bar, so favourites come first.
     var appUses: [String: Int] { didSet { save(appUses, "appUses") } }
     /// Whether Spotlight's own Command-Space is turned off while BarBuddy runs.
@@ -70,7 +96,7 @@ final class Preferences {
     var font: BarFont { didSet { save(font.rawValue, "barFont") } }
     /// Whether place names are looked up with Apple Maps, which needs the internet.
     var searchesMaps: Bool { didSet { save(searchesMaps, "searchesMaps") } }
-    /// Notes are an optional extra, off until turned on in Settings.
+    /// On from the start. Nothing is made in iCloud Drive until the first note.
     var notesEnabled: Bool { didSet { save(notesEnabled, "notesEnabled") } }
     var notesShortcut: Shortcut? { didSet { save(try? JSONEncoder().encode(notesShortcut), "notesShortcut") } }
     var notesFont: String { didSet { save(notesFont, "notesFont") } }
@@ -96,21 +122,35 @@ final class Preferences {
     var showsMenuBarIcon: Bool { didSet { save(showsMenuBarIcon, "showsMenuBarIcon") } }
 
     private init() {
+        #if DEBUG
+        // Each check starts with fresh settings, so checks can run side by side.
+        let d = SelfCheck.isRunning ? UserDefaults(suiteName: "BarBuddyCheck\(ProcessInfo.processInfo.processIdentifier)")! : UserDefaults.standard
+        #else
         let d = UserDefaults.standard
+        #endif
         if let data = d.data(forKey: "barShortcut") {
             barShortcut = try? JSONDecoder().decode(Shortcut?.self, from: data)
         } else { barShortcut = .optionSpace }
         // The older setting only chose between Calendar and Reminder first.
         tabOrder = EntryMode.order(d.stringArray(forKey: "tabOrder") ?? (d.object(forKey: "calendarFirst") as? Bool == false ? ["reminder", "calendar"] : []))
+        eventsEnabled = d.object(forKey: "eventsEnabled") as? Bool ?? true
         sumsEnabled = d.object(forKey: "sumsEnabled") as? Bool ?? true
-        dimsScreen = d.object(forKey: "dimsScreen") as? Bool ?? false
-        dimBlur = min(1, max(0, d.object(forKey: "dimBlur") as? Double ?? 0.25))
+        dimsScreen = d.object(forKey: "dimsScreen") as? Bool ?? true
+        dimBlur = min(1, max(0, d.object(forKey: "dimBlur") as? Double ?? 0.75))
         moneyEnabled = d.object(forKey: "moneyEnabled") as? Bool ?? true
         homeCode = d.string(forKey: "homeCurrency") ?? ""
         moneyCodes = d.stringArray(forKey: "moneyCurrencies") ?? ["GBP", "USD", "EUR", "JPY", "AUD", "CAD", "CHF"]
+        weatherEnabled = d.object(forKey: "weatherEnabled") as? Bool ?? true
+        sportEnabled = d.object(forKey: "sportEnabled") as? Bool ?? true
+        saysSoccer = d.bool(forKey: "saysSoccer")
+        newsEnabled = d.object(forKey: "newsEnabled") as? Bool ?? true
+        weatherDegrees = d.string(forKey: "weatherDegrees") ?? ""; weatherWind = d.string(forKey: "weatherWind") ?? ""; weatherRain = d.string(forKey: "weatherRain") ?? ""
         timersEnabled = d.object(forKey: "timersEnabled") as? Bool ?? true
         clipsEnabled = d.object(forKey: "clipsEnabled") as? Bool ?? true
         appsEnabled = d.object(forKey: "appsEnabled") as? Bool ?? true
+        askEnabled = d.object(forKey: "askEnabled") as? Bool ?? true
+        looksUpFacts = d.object(forKey: "looksUpFacts") as? Bool ?? true
+        readsSelection = d.bool(forKey: "readsSelection")
         appUses = d.dictionary(forKey: "appUses") as? [String: Int] ?? [:]
         pausesSpotlight = d.bool(forKey: "pausesSpotlight")
         pausedForShortcut = d.bool(forKey: "pausedForShortcut")
@@ -128,7 +168,7 @@ final class Preferences {
         remembersText = d.bool(forKey: "remembersText")
         font = BarFont(rawValue: d.string(forKey: "barFont") ?? "") ?? .futura
         searchesMaps = d.object(forKey: "searchesMaps") as? Bool ?? true
-        notesEnabled = d.bool(forKey: "notesEnabled")
+        notesEnabled = d.object(forKey: "notesEnabled") as? Bool ?? true
         if let data = d.data(forKey: "notesShortcut") {
             notesShortcut = try? JSONDecoder().decode(Shortcut?.self, from: data)
         } else { notesShortcut = .controlSpace }
@@ -149,7 +189,12 @@ final class Preferences {
         showsMenuBarIcon = d.bool(forKey: "showsMenuBarIcon")
     }
 
-    private func save(_ value: Any?, _ key: String) { UserDefaults.standard.set(value, forKey: key) }
+    private func save(_ value: Any?, _ key: String) {
+        #if DEBUG
+        if SelfCheck.isRunning { return }
+        #endif
+        UserDefaults.standard.set(value, forKey: key)
+    }
 
     func scale(_ kind: TimerKind) -> Double { min(2, max(0.8, pillScales[kind.rawValue] ?? 1)) }
 

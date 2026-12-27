@@ -48,6 +48,7 @@ final class NotesController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTo
     init(testRoot: URL? = nil) {
         self.testRoot = testRoot
         super.init()
+        if testRoot == nil { clearedTitles = Set(UserDefaults.standard.stringArray(forKey: "clearedNoteTitles") ?? []) }
         editor.onEdit = { [weak self] in self?.edited() }
         editor.onRename = { [weak self] in self?.renameOpen(to: $0) }
         editor.onNewNote = { [weak self] in self?.newNote(nil) }
@@ -444,7 +445,7 @@ final class NotesController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTo
         if window != nil { sidebar.finishRename() }
         if let current = open, editor.titleField.isBeingEdited, !library.isDeleted(current.url) { renameOpen(to: editor.titleField.stringValue) }
         guard save() else { return false }
-        if let current = open, !library.isDeleted(current.url), title(current.url).wholeMatch(of: #/New Note( \d+)?/#) != nil,
+        if let current = open, !library.isDeleted(current.url), isUnnamed(current.url), !clearedTitles.contains(current.id.uuidString),
            let line = editor.text.string.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) {
             renameOpen(to: String(line.prefix(60)))
         }
@@ -470,8 +471,27 @@ final class NotesController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTo
 
     private func renameOpen(to name: String) {
         guard let url = open?.url, !library.isDeleted(url) else { return }
-        if name.trimmingCharacters(in: .whitespaces).isEmpty || name == title(url) { editor.titleField.stringValue = title(url); return }
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { clearTitle(url); return }
+        if name == title(url) { editor.titleField.stringValue = title(url); return }
         rename(url, to: name)
+    }
+
+    private func isUnnamed(_ url: URL) -> Bool { title(url).wholeMatch(of: #/New Note( \d+)?/#) != nil }
+
+    /// Notes whose title was deleted on purpose. They stay "New Note" instead of being named after their first line.
+    private var clearedTitles: Set<String> = [] {
+        didSet { if testRoot == nil { UserDefaults.standard.set(Array(clearedTitles), forKey: "clearedNoteTitles") } }
+    }
+
+    /// A title can't be blank, as it's also the file's name, so an emptied one goes back to "New Note".
+    func clearTitle(_ url: URL) {
+        if !isUnnamed(url) {
+            guard save() else { return }
+            let id = open?.url.path == url.path ? open?.id : (try? library.read(url)).flatMap { NoteLibrary.id(in: $0) }
+            guard attempt({ follow(url, try library.rename(url, to: "New Note")) }) else { return }
+            if let id { clearedTitles.insert(id.uuidString) }
+        }
+        if let current = open?.url { editor.titleField.stringValue = title(current) }
     }
 
     func rename(_ url: URL, to name: String) {

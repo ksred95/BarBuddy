@@ -27,7 +27,7 @@ enum Uninstaller {
         }
     }
 
-    /// Clipboard history and exchange rates. Notes kept on this Mac live in the same folder, and stay.
+    /// Clipboard history and exchange rates. Weather favourites go with the settings. Notes kept on this Mac live in the same folder, and stay.
     static func removeData(in folder: URL) {
         let files = FileManager.default
         for name in ["Clipboard", "rates.json", "more-rates.json"] { try? files.removeItem(at: folder.appending(path: name)) }
