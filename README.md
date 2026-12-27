@@ -82,6 +82,21 @@ macOS asks before BarBuddy can use any of these. Say no to one, and only that fe
 
 There's no account, no tracking and no BarBuddy server. It only goes online to fetch exchange rates and, when you type a place, to ask Apple Maps for suggestions. You can turn Maps suggestions off.
 
+That describes the download, version 1.0. The newest code, below, goes online for more.
+
+## In the newest code
+
+These aren't in the download yet. To try them, [build it yourself](#make-it-yours). Each can be turned off in Settings.
+
+| Feature | What goes online |
+|---|---|
+| **Weather** | The place you type goes to Open-Meteo, or Apple Maps if it can't be found |
+| **Football** | Whole competitions are fetched from OpenLigaDB, never what you typed |
+| **News** | The latest Guardian and NPR headlines are fetched, and searched on your Mac |
+| **Facts** | The subject of your question goes to Wikipedia and Wikidata |
+| **Writing help** | Nothing. It uses Apple's on-device AI |
+| **Alarms, unit conversions and world times** | Nothing, though an unfamiliar place may be looked up as for Weather |
+
 ## Make it yours
 
 <img src="Pictures/settings.png" width="560" alt="BarBuddy settings">
@@ -105,4 +120,4 @@ zsh make-dmg.sh  # makes the disk image
 ```
 </details>
 
-<sub>Exchange rates from the European Central Bank and <a href="https://www.exchangerate-api.com">ExchangeRate-API</a>. BarBuddy isn't affiliated with Apple.</sub>
+<sub>Exchange rates from the European Central Bank and <a href="https://www.exchangerate-api.com">ExchangeRate-API</a>. Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a>. Football data by <a href="https://www.openligadb.de/lizenz">OpenLigaDB</a>, ODbL 1.0. BarBuddy isn't affiliated with Apple.</sub>
