@@ -40,10 +40,10 @@ private let cases: [TimerCase] = [
     .init("tea 5m", "timer|300|-|Tea"), .init("5m tea", "timer|300|-|Tea"), .init("eggs 6 mins", "timer|360|-|Eggs"), .init("pasta for 8 mins", "timer|480|-|Pasta"), .init("10 minute nap", "timer|600|-|Nap"),
     .init("timer half hour", "timer|1800|-|-"), .init("half hour", "timer|1800|-|-"), .init("timer 45 laundry", "timer|2700|-|Laundry"), .init("focus for 25 minutes", "timer|1500|-|Focus"),
     .init("meeting for 30 minutes", "?timer|1800|-|Meeting"), .init("read for 30 minutes", nil), .init("cook rice 20 minutes", "?timer|1200|-|Cook Rice"), .init("lunch with Sam 30 mins", "?timer|1800|-|Lunch with Sam"), .init("run 5k", nil),
-    .init("two mins", "timer|120|-|-"), .init("alarm in 10 minutes", nil), .init("wake me in 20 minutes", nil),
+    .init("two mins", "timer|120|-|-"), .init("alarm in 10 minutes", "timer|600|-|-"), .init("wake me in 20 minutes", "timer|1200|-|-"),
  .init("pasta timer", "?timer|-|-|Pasta"),
     .init("timer 0 minutes", "timer|-|-|-"),
-    .init("buy egg timer", nil), .init("buy 10 minute timer tomorrow", nil), .init("timer 5pm", nil), .init("in 10 minutes", nil), .init("call Dad in 10 minutes", nil),
+    .init("buy egg timer", nil), .init("buy 10 minute timer tomorrow", nil), .init("in 10 minutes", nil), .init("call Dad in 10 minutes", nil),
     .init("remind me in 10 minutes", nil), .init("buy milk", nil), .init("Dinner with Mum at 6pm tmrw at McDonalds", nil), .init("meeting tomorrow for 30 minutes", nil),
     .init("10 minutes before", nil), .init("I am late", nil), .init("", nil), .init("dentist 14:30", nil),
 ]
@@ -70,8 +70,8 @@ private let cases: [TimerCase] = [
 }
 
 @Test func tabOrderIsAlwaysComplete() {
-    #expect(EntryMode.order([]) == [.auto, .calendar, .reminder, .stopwatch, .timer, .pomodoro, .calculator, .currency, .apps])
-    #expect(EntryMode.order(["timer", "auto", "timer", "gone", "reminder"]) == [.auto, .timer, .reminder, .calendar, .stopwatch, .pomodoro, .calculator, .currency, .apps])
+    #expect(EntryMode.order([]) == [.auto, .calendar, .reminder, .stopwatch, .timer, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask])
+    #expect(EntryMode.order(["timer", "auto", "timer", "gone", "reminder"]) == [.auto, .timer, .reminder, .calendar, .stopwatch, .pomodoro, .calculator, .currency, .weather, .sport, .news, .apps, .ask])
 }
 
 @Test func stopwatchLaps() {
@@ -124,4 +124,24 @@ private let cases: [TimerCase] = [
 func otherDigitsNeverCrash(_ text: String) {
     for kind in TimerKind.allCases { _ = TimerPhrase.read(text, as: kind) }
     _ = TimerPhrase.read(text)
+}
+
+/// Read at 14:00 on Sunday 27 December 2026, giving the day and time it ends and any name.
+@Test(arguments: [
+    TimerCase("set an alarm for 10mins", "27 14:10|-"), .init("alarm for 10 minutes", "27 14:10|-"), .init("10 minute alarm", "27 14:10|-"), .init("alarm in 10", "27 14:10|-"), .init("set an alarm for an hour and a half", "27 15:30|-"), .init("wake me up in 20 minutes", "27 14:20|-"),
+    .init("set an alarm for 15:30", "27 15:30|-"), .init("set an alarm for 3pm", "27 15:00|-"), .init("Set an alarm for 3 pm.", "27 15:00|-"), .init("alarm 3pm", "27 15:00|-"), .init("3pm alarm", "27 15:00|-"), .init("alarm at 3.15pm", "27 15:15|-"),
+    .init("alarm for 1pm", "28 13:00|-"), .init("wake me up at 7am", "28 07:00|-"), .init("wake me at 7", "27 19:00|-"), .init("alarm for 7 tomorrow", "28 07:00|-"), .init("alarm for 7 tomorrow morning", "28 07:00|-"), .init("alarm tomorrow at 3", "28 15:00|-"), .init("alarm for 8 tonight", "27 20:00|-"),
+    .init("alarm for 3:30", "27 15:30|-"), .init("alarm for 07:30", "28 07:30|-"), .init("alarm for half past 4", "27 16:30|-"), .init("alarm quarter to 5", "27 16:45|-"), .init("alarm for noon", "28 12:00|-"), .init("alarm at midnight", "28 00:00|-"), .init("alarm for 6 o'clock", "27 18:00|-"),
+    .init("alarm for pasta in 8 minutes", "27 14:08|Pasta"), .init("set an alarm for 3pm called Pick up kids", "27 15:00|Pick Up Kids"), .init("set an alarm to feed the cat at 5pm", "27 17:00|Feed the Cat"),
+    .init("timer until 3pm", "27 15:00|-"), .init("timer 5pm", "27 17:00|-"), .init("timer until 15:30", "27 15:30|-"), .init("timer 2:30", "27 14:02|-"), .init("timer for 5", "27 14:05|-"), .init("timer 10 minutes", "27 14:10|-"), .init("alarm", "none|-"), .init("set an alarm", "none|-"),
+    .init("dinner 6pm alarm 10 minutes before", nil), .init("meeting at 3pm alarm 10 minutes", nil), .init("fix alarm 3pm", nil), .init("alarm engineer 3pm", nil), .init("alarm clock", nil), .init("alarm for 7am every day", nil), .init("alarm for 7am on Friday", nil), .init("call alarm company 3pm", nil), .init("remind me at 3pm", nil), .init("lunch 3pm", nil), .init("false alarm", nil),
+]) func readsAlarms(_ c: TimerCase) {
+    var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Europe/London")!
+    let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 14))!
+    let p = TimerPhrase.read(c.text, now: now, calendar: calendar)
+    let got = p.map { p in
+        let end = p.seconds.map { calendar.dateComponents([.day, .hour, .minute], from: now.addingTimeInterval(Double($0))) }
+        return (end.map { String(format: "%d %02d:%02d", $0.day!, $0.hour!, $0.minute!) } ?? "none") + "|\(p.name ?? "-")"
+    }
+    #expect(got == c.expected, "\(got ?? "nil")")
 }
