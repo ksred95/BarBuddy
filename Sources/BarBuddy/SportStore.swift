@@ -23,7 +23,7 @@ final class SportStore {
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("BarBuddy/1.0 (https://github.com/ksred95/BarBuddy)", forHTTPHeaderField: "User-Agent")
+        request.setValue("BarBuddy/1.1 (https://github.com/ksred95/BarBuddy)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data

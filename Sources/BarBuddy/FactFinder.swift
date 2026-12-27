@@ -18,7 +18,7 @@ final class FactFinder {
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.setValue("BarBuddy/1.0 (https://github.com/ksred95/BarBuddy)", forHTTPHeaderField: "User-Agent")
+        request.setValue("BarBuddy/1.1 (https://github.com/ksred95/BarBuddy)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         let reply = response as? HTTPURLResponse
         if reply?.statusCode == 429 { throw Busy(wait: reply?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 3) }
